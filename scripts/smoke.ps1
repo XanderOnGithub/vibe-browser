@@ -1,9 +1,13 @@
-param([string]$Executable = 'build/x64/Release/VibeBrowser.exe')
+param([string]$Executable = 'build/x64/Release/VibeBrowser.exe', [string]$PaletteCapture)
 $ErrorActionPreference = 'Stop'
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class BrowserTest {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Rect { public int left, top, right, bottom; }
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr window, out Rect bounds);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr FindWindow(string className, string title);
     public static IntPtr MainWindow() { return FindWindow("VibeBrowser.Window", null); }
@@ -11,6 +15,8 @@ public static class BrowserTest {
     public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, IntPtr title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, string text);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    public static extern IntPtr SendCommand(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")]
     public static extern IntPtr GetDlgItem(IntPtr window, int id);
     [DllImport("user32.dll")]
@@ -35,10 +41,11 @@ $app = $null
 $server = $null
 $trace = Join-Path $env:TEMP "vibe-startup-$PID.txt"
 $priorTrace = $env:VIBE_STARTUP_TRACE
+$httpLog = Join-Path $env:TEMP "vibe-http-$PID.log"
 try {
     $env:VIBE_STARTUP_TRACE = $trace
-    $server = Start-Process -PassThru -WindowStyle Hidden python -ArgumentList '-m', 'http.server', $port,
-        '--bind', '127.0.0.1', '--directory', 'tests/fixtures'
+    $server = Start-Process -PassThru -WindowStyle Hidden python -ArgumentList '-u','tests/fixture_server.py',$port `
+        -RedirectStandardError $httpLog
     $baseUrl = "http://127.0.0.1:$port"
     Wait-For 'the loopback HTTP test server' {
         try {
@@ -91,6 +98,21 @@ try {
     $edit = [BrowserTest]::FindWindowEx($palette, [IntPtr]::Zero, 'Edit', [IntPtr]::Zero)
     if ($edit -eq [IntPtr]::Zero) { throw 'Quick Search input is missing' }
     [BrowserTest]::SendMessage($edit, 0x000c, [IntPtr]::Zero, 'Vibe Smoke Fixture One') | Out-Null
+    if ($PaletteCapture) {
+        try {
+            Add-Type -AssemblyName System.Drawing
+            Start-Sleep -Milliseconds 180
+            $bounds = [BrowserTest+Rect]::new()
+            if (![BrowserTest]::GetWindowRect($palette, [ref]$bounds)) { throw 'Palette bounds unavailable' }
+            $image = [Drawing.Bitmap]::new($bounds.right - $bounds.left, $bounds.bottom - $bounds.top)
+            try {
+                $graphics = [Drawing.Graphics]::FromImage($image)
+                try { $graphics.CopyFromScreen($bounds.left, $bounds.top, 0, 0, $image.Size) }
+                finally { $graphics.Dispose() }
+                $image.Save($PaletteCapture, [Drawing.Imaging.ImageFormat]::Png)
+            } finally { $image.Dispose() }
+        } catch { Write-Warning "Palette capture unavailable: $_" }
+    }
     [BrowserTest]::PostMessage($edit, 0x0100, [IntPtr]13, [IntPtr]::Zero) | Out-Null
     Wait-For 'Quick Search switching to the existing tab' {
         $app.Refresh()
@@ -99,7 +121,7 @@ try {
     Wait-For 'Quick Search dismissal' {
         [BrowserTest]::FindWindow('VibeBrowser.Palette', 'Quick Search') -eq [IntPtr]::Zero
     } | Out-Null
-    [BrowserTest]::PostMessage($window, 0x0111, [IntPtr]129, [IntPtr]::Zero) | Out-Null
+    [BrowserTest]::SendCommand($window, 0x0111, [IntPtr]129, [IntPtr]::Zero) | Out-Null
     $address = [BrowserTest]::GetDlgItem($window, 103)
     [BrowserTest]::SendMessage($address, 0x000c, [IntPtr]::Zero, 'Vibe Smoke Fixture Two') | Out-Null
     Wait-For 'the address suggestion dropdown' {
@@ -119,6 +141,16 @@ try {
     }
     [BrowserTest]::PostMessage($moved, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 
+    $requestCount = @(Select-String -Path $httpLog -SimpleMatch 'GET /index.html').Count
+    $engine = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' AND ParentProcessId=$($app.Id)" |
+        Select-Object -First 1
+    if (!$engine) { throw 'Could not locate the test browser WebView2 process' }
+    Stop-Process -Id $engine.ProcessId -Force
+    Wait-For 'the active tab reloading after WebView2 exits' {
+        @(Select-String -Path $httpLog -SimpleMatch 'GET /index.html').Count -gt $requestCount
+    } 35 | Out-Null
+    Write-Host 'WebView2 browser-process recovery passed.'
+
     Wait-For 'startup stage trace' { Test-Path $trace } | Out-Null
     Get-Content $trace | ForEach-Object { Write-Host "First launch: $_ ms" }
     [BrowserTest]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
@@ -126,7 +158,7 @@ try {
     Write-Host 'Browser launch, two local navigations, URL forwarding, Quick Search, address suggestions, tab move and clean exit passed.'
 } finally {
     $env:VIBE_STARTUP_TRACE = $priorTrace
-    Remove-Item $trace -ErrorAction SilentlyContinue
     if ($app -and !$app.HasExited) { Stop-Process -Id $app.Id -Force }
     if ($server -and !$server.HasExited) { Stop-Process -Id $server.Id -Force }
+    Remove-Item $trace, $httpLog -ErrorAction SilentlyContinue
 }

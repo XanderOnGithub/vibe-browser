@@ -1,5 +1,6 @@
 param([int]$Runs = 3, [string]$Executable = 'build/x64/Release/VibeBrowser.exe')
 $ErrorActionPreference = 'Stop'
+if ($Runs -lt 1) { throw 'Runs must be positive' }
 $trace = Join-Path $env:TEMP "vibe-benchmark-$PID.txt"
 $prior = $env:VIBE_STARTUP_TRACE
 $server = $null
@@ -10,8 +11,7 @@ $port = $listener.LocalEndpoint.Port
 $listener.Stop()
 $url = "http://127.0.0.1:$port/index.html"
 try {
-    $server = Start-Process -PassThru -WindowStyle Hidden python -ArgumentList '-m','http.server',$port,
-        '--bind','127.0.0.1','--directory','tests/fixtures'
+    $server = Start-Process -PassThru -WindowStyle Hidden python -ArgumentList '-u','tests/fixture_server.py',$port
     for ($probe = 0; $probe -lt 20; $probe++) {
         try { Invoke-WebRequest $url -TimeoutSec 1 | Out-Null; break }
         catch { if ($probe -eq 19) { throw }; Start-Sleep -Milliseconds 100 }

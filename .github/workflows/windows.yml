@@ -18,7 +18,12 @@ jobs:
       - run: ctest --preset windows-x64
       - name: Test native browser
         shell: pwsh
-        run: ./scripts/smoke.ps1
+        run: ./scripts/smoke.ps1 -PaletteCapture (Join-Path $PWD "build/palette.png")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Quick-Search-CI-capture
+          path: build/palette.png
+          if-no-files-found: ignore
       - name: Measure repeated startup
         shell: pwsh
         run: ./scripts/benchmark.ps1
