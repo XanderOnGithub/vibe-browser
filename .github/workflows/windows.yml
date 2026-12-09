@@ -14,9 +14,21 @@ jobs:
       - run: cmake --preset windows-x64
       - run: cmake --build --preset windows-x64
       - run: ctest --preset windows-x64
+      - name: Test native browser
+        shell: pwsh
+        run: ./scripts/smoke.ps1
       - name: Package
         shell: pwsh
         run: ./scripts/package.ps1
+      - name: Test installer
+        shell: pwsh
+        run: |
+          $setup = Start-Process dist/VibeBrowser-Setup-x64.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($setup.ExitCode) { throw "Installer exit code $($setup.ExitCode)" }
+          $install = Join-Path $env:LOCALAPPDATA 'Programs/VibeBrowser'
+          if (!(Test-Path "$install/VibeBrowser.exe")) { throw 'Installed executable is missing' }
+          $uninstall = Start-Process "$install/unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($uninstall.ExitCode -or (Test-Path "$install/VibeBrowser.exe")) { throw 'Uninstall failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: Vibe-Browser-Windows-x64
