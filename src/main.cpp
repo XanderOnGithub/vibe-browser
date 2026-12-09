@@ -1995,7 +1995,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         DestroyWindow(hwnd);
         return 0;
     }
-    case WM_DESTROY:
+    case WM_DESTROY: {
         closing = true;
         KillTimer(hwnd, SaveTimer);
         KillTimer(hwnd, SleepTimer);
@@ -2013,6 +2013,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         if (app.windows.empty()) PostQuitMessage(0);
         else if (!app.quitting) app.Save(false);
         return 0;
+    }
     default: break;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);
