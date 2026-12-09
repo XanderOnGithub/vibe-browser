@@ -19,4 +19,9 @@ if (!(Test-Path $iscc)) { throw 'Inno Setup 6 is required to create the installe
 & $iscc installer/vibe.iss
 if ($LASTEXITCODE) { throw "Inno Setup returned $LASTEXITCODE" }
 Sign-Release dist/VibeBrowser-Setup-x64.exe
-Get-ChildItem dist -File | Select-Object Name, Length
+$files = Get-ChildItem dist -File | Where-Object { $_.Extension -in '.exe', '.zip' }
+$files | ForEach-Object {
+    $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $($_.Name)"
+} | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+$files | Select-Object Name, Length

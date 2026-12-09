@@ -2,7 +2,7 @@
 
 Vibe Browser is a native Windows 11 browser with Google as the home page and default search provider. Quick Search opens with **Ctrl+K** while Vibe Browser has focus.
 
-Download the Windows x64 package from the repository’s **Actions → Windows release** build. Extract the outer artifact ZIP. Run **VibeBrowser.exe** directly, or use **VibeBrowser-Setup-x64.exe** for per-user installation and a Start menu shortcut. The package uses the Microsoft Edge WebView2 Evergreen Runtime. Install the runtime from Microsoft if the app reports it missing.
+Download the Windows x64 package from [GitHub Releases](https://github.com/XanderOnGithub/vibe-browser/releases). Run **VibeBrowser.exe** directly, or use **VibeBrowser-Setup-x64.exe** for per-user installation and a Start menu shortcut. The package uses the Microsoft Edge WebView2 Evergreen Runtime. Install the runtime from Microsoft if the app reports it missing.
 
 ## Build
 

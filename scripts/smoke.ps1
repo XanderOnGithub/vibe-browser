@@ -6,6 +6,11 @@ using System.Runtime.InteropServices;
 public static class BrowserTest {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr FindWindow(string className, string title);
+    public static IntPtr MainWindow() { return FindWindow("VibeBrowser.Window", null); }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, IntPtr title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, string text);
     [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 }
@@ -38,7 +43,8 @@ try {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $app = Start-Process -PassThru (Resolve-Path $Executable) -ArgumentList "$baseUrl/index.html"
     $window = Wait-For 'the Vibe Browser window' {
-        $found = [BrowserTest]::FindWindow('VibeBrowser.Window', $null)
+        if ($app.HasExited) { throw "Browser failed to create a window. Exit code $($app.ExitCode)." }
+        $found = [BrowserTest]::MainWindow()
         if ($found -ne [IntPtr]::Zero) { $found }
     }
     Write-Host "Native window observed at $($clock.ElapsedMilliseconds) ms (one run, 200 ms polling)"
@@ -48,6 +54,21 @@ try {
         $app.MainWindowTitle -like 'Vibe Smoke Fixture One*'
     } | Out-Null
     Write-Host "First local page title observed at $($clock.ElapsedMilliseconds) ms"
+    $shellBytes = $app.WorkingSet64
+    $processTree = Get-CimInstance Win32_Process
+    $knownIds = [System.Collections.Generic.HashSet[int]]::new()
+    $queue = [System.Collections.Generic.Queue[int]]::new()
+    $queue.Enqueue($app.Id)
+    while ($queue.Count) {
+        $parent = $queue.Dequeue()
+        if (!$knownIds.Add($parent)) { continue }
+        foreach ($child in $processTree | Where-Object { $_.ParentProcessId -eq $parent }) {
+            $queue.Enqueue($child.ProcessId)
+        }
+    }
+    $treeBytes = ($processTree | Where-Object { $knownIds.Contains($_.ProcessId) } |
+        Measure-Object -Property WorkingSetSize -Sum).Sum
+    Write-Host "Local page working set in bytes, shell $shellBytes, process tree sum $treeBytes"
     $forwarding = Start-Process -PassThru (Resolve-Path $Executable) -ArgumentList "$baseUrl/second.html"
     if (!$forwarding.WaitForExit(10000) -or $forwarding.ExitCode -ne 0) {
         throw 'URL forwarding process failed'
@@ -62,7 +83,14 @@ try {
         $found = [BrowserTest]::FindWindow('VibeBrowser.Palette', 'Quick Search')
         if ($found -ne [IntPtr]::Zero) { $found }
     }
-    [BrowserTest]::PostMessage($palette, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    $edit = [BrowserTest]::FindWindowEx($palette, [IntPtr]::Zero, 'Edit', [IntPtr]::Zero)
+    if ($edit -eq [IntPtr]::Zero) { throw 'Quick Search input is missing' }
+    [BrowserTest]::SendMessage($edit, 0x000c, [IntPtr]::Zero, 'Vibe Smoke Fixture One') | Out-Null
+    [BrowserTest]::PostMessage($edit, 0x0100, [IntPtr]13, [IntPtr]::Zero) | Out-Null
+    Wait-For 'Quick Search switching to the existing tab' {
+        $app.Refresh()
+        $app.MainWindowTitle -like 'Vibe Smoke Fixture One*'
+    } | Out-Null
     Wait-For 'Quick Search dismissal' {
         [BrowserTest]::FindWindow('VibeBrowser.Palette', 'Quick Search') -eq [IntPtr]::Zero
     } | Out-Null

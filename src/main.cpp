@@ -36,6 +36,7 @@ constexpr UINT TabContextMessage = WM_APP + 3;
 constexpr UINT TabDropMessage = WM_APP + 4;
 constexpr UINT TabWheelMessage = WM_APP + 5;
 constexpr UINT StatusMessage = WM_APP + 6;
+constexpr UINT DeferredMessage = WM_APP + 7;
 constexpr UINT_PTR SaveTimer = 1;
 constexpr UINT_PTR SleepTimer = 2;
 constexpr int Strip = 34, Toolbar = 38;
@@ -234,6 +235,7 @@ public:
     ComPtr<IDWriteTextFormat> textFormat;
     std::vector<std::unique_ptr<Tab>> tabs;
     std::vector<Row> rows;
+    std::vector<std::function<void()>> deferred;
     PaletteMode mode{PaletteMode::Search};
     size_t active{}, scroll{}, lastVisible{};
     UINT dpi{96};
@@ -283,6 +285,7 @@ public:
     void Accept(bool fresh = false);
     void FindInPage(const std::wstring&);
     void Permissions(ICoreWebView2PermissionRequestedEventArgs*);
+    bool Defer(std::function<void()> action);
     void NewWebWindow(ICoreWebView2NewWindowRequestedEventArgs*);
     void StartDownload(ICoreWebView2DownloadStartingEventArgs*);
     void Full(bool, bool);
@@ -1098,6 +1101,14 @@ void Window::NewWebWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
     });
 }
 
+bool Window::Defer(std::function<void()> action) {
+    if (closing) return false;
+    deferred.push_back(std::move(action));
+    if (PostMessageW(hwnd, DeferredMessage, 0, 0)) return true;
+    deferred.pop_back();
+    return false;
+}
+
 void Window::Permissions(ICoreWebView2PermissionRequestedEventArgs* args) {
     ComPtr<ICoreWebView2PermissionRequestedEventArgs3> supported;
     if (FAILED(args->QueryInterface(IID_PPV_ARGS(&supported)))) {
@@ -1129,10 +1140,16 @@ void Window::Permissions(ICoreWebView2PermissionRequestedEventArgs* args) {
         args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
         return;
     }
+    args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
     auto title = L"Allow " + origin + L" to use " + feature + L" for this request?";
-    int choice = MessageBoxW(hwnd, title.c_str(), BROWSER_NAME, MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION);
-    args->put_State(choice == IDYES ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DENY);
-    deferral->Complete();
+    ComPtr<ICoreWebView2PermissionRequestedEventArgs> request = args;
+    if (!Defer([this, deferral, request, title] {
+        if (!closing && IsWindowVisible(hwnd) && !IsIconic(hwnd) &&
+            MessageBoxW(hwnd, title.c_str(), BROWSER_NAME,
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES && !closing)
+            request->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+        deferral->Complete();
+    })) deferral->Complete();
 }
 
 void Window::StartDownload(ICoreWebView2DownloadStartingEventArgs* args) {
@@ -1520,9 +1537,13 @@ void Window::Clear() {
     if (!tab || !tab->web || FAILED(tab->web.As(&view)) || FAILED(view->get_Profile(&profile)) ||
         FAILED(profile.As(&cleaner)) || FAILED(cleaner->ClearBrowsingDataAll(
             Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>([weak](HRESULT status) -> HRESULT {
-                if (auto self = weak.lock(); self && !self->closing)
-                    MessageBoxW(self->hwnd, SUCCEEDED(status) ? L"Browsing data cleared." :
-                        L"WebView2 could not clear all website data.", BROWSER_NAME, MB_OK);
+                if (auto self = weak.lock(); self && !self->closing) {
+                    self->Defer([weak, status] {
+                        if (auto window = weak.lock(); window && !window->closing)
+                            MessageBoxW(window->hwnd, SUCCEEDED(status) ? L"Browsing data cleared." :
+                                L"WebView2 could not clear all website data.", BROWSER_NAME, MB_OK);
+                    });
+                }
                 return S_OK;
             }).Get()))) {
         MessageBoxW(hwnd, L"Local history was cleared. WebView2 website data could not be cleared.",
@@ -1911,6 +1932,12 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case CommandMessage: Command(static_cast<int>(wparam)); return 0;
+    case DeferredMessage: {
+        auto actions = std::move(deferred);
+        deferred.clear();
+        for (const auto& action : actions) action();
+        return 0;
+    }
     case CloseTabMessage: Close(Index(wparam)); return 0;
     case TabContextMessage: TabMenu(Index(wparam)); return 0;
     case TabWheelMessage: Command(wparam ? ScrollRight : ScrollLeft); return 0;
@@ -1973,6 +2000,9 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         KillTimer(hwnd, SaveTimer);
         KillTimer(hwnd, SleepTimer);
         ClosePalette(false);
+        auto actions = std::move(deferred);
+        deferred.clear();
+        for (const auto& action : actions) action();
         tabs.clear();
         target.Reset();
         if (font) DeleteObject(font);
