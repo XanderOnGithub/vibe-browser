@@ -12,6 +12,8 @@ public static class BrowserTest {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, string text);
     [DllImport("user32.dll")]
+    public static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 }
 '@
@@ -31,7 +33,10 @@ $port = $listener.LocalEndpoint.Port
 $listener.Stop()
 $app = $null
 $server = $null
+$trace = Join-Path $env:TEMP "vibe-startup-$PID.txt"
+$priorTrace = $env:VIBE_STARTUP_TRACE
 try {
+    $env:VIBE_STARTUP_TRACE = $trace
     $server = Start-Process -PassThru -WindowStyle Hidden python -ArgumentList '-m', 'http.server', $port,
         '--bind', '127.0.0.1', '--directory', 'tests/fixtures'
     $baseUrl = "http://127.0.0.1:$port"
@@ -94,10 +99,34 @@ try {
     Wait-For 'Quick Search dismissal' {
         [BrowserTest]::FindWindow('VibeBrowser.Palette', 'Quick Search') -eq [IntPtr]::Zero
     } | Out-Null
+    [BrowserTest]::PostMessage($window, 0x0111, [IntPtr]129, [IntPtr]::Zero) | Out-Null
+    $address = [BrowserTest]::GetDlgItem($window, 103)
+    [BrowserTest]::SendMessage($address, 0x000c, [IntPtr]::Zero, 'Vibe Smoke Fixture Two') | Out-Null
+    Wait-For 'the address suggestion dropdown' {
+        [BrowserTest]::FindWindow('VibeBrowser.Palette', 'Address suggestions') -ne [IntPtr]::Zero
+    } | Out-Null
+    [BrowserTest]::PostMessage($address, 0x0100, [IntPtr]40, [IntPtr]::Zero) | Out-Null
+    [BrowserTest]::PostMessage($address, 0x0100, [IntPtr]13, [IntPtr]::Zero) | Out-Null
+    Wait-For 'address suggestions switching tabs' {
+        $app.Refresh()
+        $app.MainWindowTitle -like 'Vibe Smoke Fixture Two*'
+    } | Out-Null
+
+    [BrowserTest]::PostMessage($window, 0x0111, [IntPtr]142, [IntPtr]::Zero) | Out-Null
+    $moved = Wait-For 'a separate native window for the moved tab' {
+        $candidate = [BrowserTest]::FindWindow('VibeBrowser.Window', 'Vibe Smoke Fixture Two — Vibe Browser')
+        if ($candidate -ne [IntPtr]::Zero -and $candidate -ne $window) { $candidate }
+    }
+    [BrowserTest]::PostMessage($moved, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+
+    Wait-For 'startup stage trace' { Test-Path $trace } | Out-Null
+    Get-Content $trace | ForEach-Object { Write-Host "First launch: $_ ms" }
     [BrowserTest]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     if (!$app.WaitForExit(10000) -or $app.ExitCode -ne 0) { throw 'Browser did not exit cleanly' }
-    Write-Host 'Browser launch, two local navigations, URL forwarding, Quick Search and clean exit passed.'
+    Write-Host 'Browser launch, two local navigations, URL forwarding, Quick Search, address suggestions, tab move and clean exit passed.'
 } finally {
+    $env:VIBE_STARTUP_TRACE = $priorTrace
+    Remove-Item $trace -ErrorAction SilentlyContinue
     if ($app -and !$app.HasExited) { Stop-Process -Id $app.Id -Force }
     if ($server -and !$server.HasExited) { Stop-Process -Id $server.Id -Force }
 }

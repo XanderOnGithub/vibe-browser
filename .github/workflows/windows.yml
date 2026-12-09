@@ -19,6 +19,9 @@ jobs:
       - name: Test native browser
         shell: pwsh
         run: ./scripts/smoke.ps1
+      - name: Measure repeated startup
+        shell: pwsh
+        run: ./scripts/benchmark.ps1
       - name: Package
         shell: pwsh
         run: ./scripts/package.ps1

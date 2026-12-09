@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <imm.h>
 #include <dwmapi.h>
 #include <d2d1.h>
 #include <dwrite.h>
@@ -208,6 +209,10 @@ public:
     std::vector<Download> downloads;
     std::vector<SavedWindow> saved;
     std::wstring runtimeVersion;
+    std::wstring startupTracePath;
+    std::chrono::steady_clock::time_point processStarted;
+    std::wostringstream startupTrace;
+    void StartupMark(const wchar_t* stage);
     std::wstring downloadFolder;
     int theme{};
     bool restore{}, sleeping{true}, askDownload{}, unclean{}, starting{}, runtimeFailed{}, quitting{};
@@ -312,6 +317,14 @@ public:
 static bool Ctrl() { return GetKeyState(VK_CONTROL) < 0; }
 static bool Shift() { return GetKeyState(VK_SHIFT) < 0; }
 static bool Alt() { return GetKeyState(VK_MENU) < 0; }
+static bool Composing(HWND edit) {
+    if (!edit) return false;
+    HIMC context = ImmGetContext(edit);
+    if (!context) return false;
+    const auto length = ImmGetCompositionStringW(context, GCS_COMPSTR, nullptr, 0);
+    ImmReleaseContext(edit, context);
+    return length > 0;
+}
 static HWND Button(Window& window, const wchar_t* title, int id) {
     return window.Control(WC_BUTTONW, title, BS_OWNERDRAW | WS_TABSTOP, id);
 }
@@ -430,18 +443,19 @@ void App::Error(HRESULT error) {
     for (auto& [handle, window] : windows) window->Update();
 }
 
+void App::StartupMark(const wchar_t* stage) {
+    if (startupTracePath.empty()) return;
+    const auto elapsed = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - processStarted);
+    startupTrace << stage << L'=' << std::fixed << std::setprecision(2) << elapsed.count() << L'\n';
+}
+
 void App::StartRuntime() {
     if (environment || starting || windows.empty()) return;
     runtimeFailed = false;
     starting = true;
-    wchar_t* version = nullptr;
-    HRESULT status = GetAvailableCoreWebView2BrowserVersionString(nullptr, &version);
-    runtimeVersion = ComString(version);
-    if (FAILED(status)) {
-        Error(status);
-        return;
-    }
-    status = CreateCoreWebView2EnvironmentWithOptions(nullptr, (data / L"WebView2").c_str(), nullptr,
+    StartupMark(L"environment-request");
+    const auto status = CreateCoreWebView2EnvironmentWithOptions(nullptr, (data / L"WebView2").c_str(), nullptr,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
         [this](HRESULT result, ICoreWebView2Environment* created) -> HRESULT {
             starting = false;
@@ -451,6 +465,10 @@ void App::StartRuntime() {
                 return S_OK;
             }
             environment = created;
+            StartupMark(L"environment-ready");
+            wchar_t* version = nullptr;
+            created->get_BrowserVersionString(&version);
+            runtimeVersion = ComString(version);
             for (auto& [handle, window] : windows) {
                 for (auto& tab : window->tabs) if (tab.get() == window->Current() || tab->popup)
                     window->Ensure(*tab);
@@ -497,6 +515,7 @@ void App::New(const std::wstring& url, const SavedWindow* previous) {
     } else window->Add(url);
     ShowWindow(window->hwnd, previous && previous->maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
     UpdateWindow(window->hwnd);
+    StartupMark(L"native-window");
     if (!environment && !starting) StartRuntime();
     window->Changed();
 }
@@ -777,6 +796,7 @@ void Window::Ensure(Tab& tab) {
             return S_OK;
         }
         current->controller = controller;
+        window->app.StartupMark(L"controller-ready");
         window->Attach(*current);
         window->Update();
         if (popup) popup(current->web.Get());
@@ -851,7 +871,14 @@ void Window::Attach(Tab& tab) {
         current->failed = !succeeded && error != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED;
         current->state = current->failed ? State::Failed :
             current == self->Current() ? State::Ready : State::Hidden;
-        if (succeeded) self->app.Record(WebAddress(current->url), current->title);
+        if (succeeded) {
+            self->app.Record(WebAddress(current->url), current->title);
+            if (!self->app.startupTracePath.empty()) {
+                self->app.StartupMark(L"first-navigation-complete");
+                self->app.writer.Put(self->app.startupTracePath, self->app.startupTrace.str());
+                self->app.startupTracePath.clear();
+            }
+        }
         self->Update();
         self->Changed());
     tab.web->TAB_EVENT(add_ProcessFailed, ICoreWebView2ProcessFailedEventHandler,
@@ -954,6 +981,8 @@ void Window::LoadIconForTab(Tab& tab, ICoreWebView2_15* web) {
             if (!item || item->iconRequest != request) return S_OK;
             if (item->favicon) DeleteObject(item->favicon);
             item->favicon = nullptr;
+            if (!window->app.imaging) CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                IID_PPV_ARGS(&window->app.imaging));
             auto* factory = window->app.imaging.Get();
             ComPtr<IWICBitmapDecoder> decoder;
             ComPtr<IWICBitmapFrameDecode> frame;
@@ -1057,12 +1086,13 @@ void Window::Sleep() {
         if (FAILED(tab->web.As(&view))) continue;
         const auto id = tab->id;
         auto weak = weak_from_this();
+        const auto generation = tab->generation;
         tab->suspending = true;
         tab->resumeAfterSuspend = false;
         auto result = view->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
-            [weak, id](HRESULT resultCode, BOOL successful) -> HRESULT {
+            [weak, id, generation](HRESULT resultCode, BOOL successful) -> HRESULT {
                 if (auto window = weak.lock(); window && !window->closing)
-                    if (auto item = window->Lookup(id)) {
+                    if (auto item = window->Lookup(id); item && item->generation == generation) {
                         item->suspending = false;
                         if (SUCCEEDED(resultCode) && successful) {
                             item->state = State::Suspended;
@@ -1276,10 +1306,10 @@ void Window::OpenPalette(PaletteMode selected) {
     }
     query = anchored ? address : Control(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP, PaletteInput, palette);
     if (!anchored) {
-    SendMessageW(query, EM_SETLIMITTEXT, 32768, 0);
-    SendMessageW(query, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(
-        selected == PaletteMode::History ? L"Filter history" : selected == PaletteMode::Find ?
-        L"Find in page" : selected == PaletteMode::Search ? L"Search or enter a URL…" : L"Filter downloads"));
+        SendMessageW(query, EM_SETLIMITTEXT, 32768, 0);
+        SendMessageW(query, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(
+            selected == PaletteMode::History ? L"Filter history" : selected == PaletteMode::Find ?
+            L"Find in page" : selected == PaletteMode::Search ? L"Search or enter a URL…" : L"Filter downloads"));
         SendMessageW(query, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(Scale(9), Scale(9)));
     }
     results = Control(WC_LISTBOXW, L"", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_TABSTOP |
@@ -1429,7 +1459,7 @@ void Window::BuildRows() {
     if (!anchored) SetWindowPos(query, nullptr, Scale(16), Scale(fancy ? 18 : 9), width - Scale(34),
         Scale(fancy ? 30 : 25), SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(results, nullptr, Scale(6), Scale(anchored ? 4 : fancy ? 59 : 37),
-        width - Scale(14), std::min(line * lines, height - Scale(anchored ? 10 : fancy ? 65 : 40)),
+        width - Scale(14), std::max(0, std::min(line * lines, height - Scale(anchored ? 10 : fancy ? 65 : 40))),
         SWP_NOZORDER | SWP_NOACTIVATE | (lines ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     InvalidateRect(palette, nullptr, TRUE);
     popupFilling = false;
@@ -1819,6 +1849,7 @@ void Window::Command(int action) {
         break;
     case More: Menu(more); break;
     case Settings: Configuration(); break;
+    case Detach: MoveTab(active); break;
     case Quick: OpenPalette(PaletteMode::Search); break;
     case History: OpenPalette(PaletteMode::History); break;
     case Downloads: OpenPalette(PaletteMode::Downloads); break;
@@ -1896,7 +1927,7 @@ void Window::Command(int action) {
     case ClearData: Clear(); break;
     case DefaultApps: ShellExecuteW(hwnd, L"open", L"ms-settings:defaultapps", nullptr, nullptr, SW_SHOWNORMAL); break;
     case About:
-        MessageBoxW(hwnd, (std::wstring(BROWSER_NAME) + L" 0.1.0\nWebView2 Runtime " +
+        MessageBoxW(hwnd, (std::wstring(BROWSER_NAME) + L" 0.2.0\nWebView2 Runtime " +
             (app.runtimeVersion.empty() ? L"unavailable" : app.runtimeVersion)).c_str(),
             BROWSER_NAME, MB_OK | MB_ICONINFORMATION);
         break;
@@ -1948,7 +1979,7 @@ LRESULT CALLBACK Window::ChromeControl(HWND child, UINT message, WPARAM wparam, 
     if (message == WM_NCDESTROY) RemoveWindowSubclass(child, ChromeControl, 1);
     if (message == WM_GETDLGCODE && (control == Address || control == PaletteInput || control == PaletteList))
         return DefSubclassProc(child, message, wparam, lparam) | DLGC_WANTALLKEYS;
-    if (message == WM_KEYDOWN && wparam == VK_RETURN && control == Address && !Alt() && !Shift()) {
+    if (message == WM_KEYDOWN && wparam == VK_RETURN && control == Address && !Alt() && !Shift() && !Composing(child)) {
         const auto value = ResolveAddress(ReadText(child));
         if (!value.empty()) {
             PostMessageW(self->hwnd, StatusMessage, Ctrl() ? 2 : 1, 0);
@@ -2060,6 +2091,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case WM_SIZE: if (wparam != SIZE_MINIMIZED) Layout(); Visibility(); Changed(); return 0;
     case WM_MOVE:
+        if (palette && mode == PaletteMode::Address) ClosePalette(false);
         for (const auto& tab : tabs) if (tab->controller) tab->controller->NotifyParentWindowPositionChanged();
         Changed();
         return 0;
@@ -2300,7 +2332,7 @@ LRESULT CALLBACK Window::PopupProcedure(HWND handle, UINT message, WPARAM wparam
     case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX:
         return window->Message(message, wparam, lparam);
     case WM_DRAWITEM:
-        if (wparam == PaletteList) {
+        if (wparam == PaletteList && lparam) {
             window->DrawPaletteRow(*reinterpret_cast<const DRAWITEMSTRUCT*>(lparam));
             return TRUE;
         }
@@ -2349,6 +2381,7 @@ static bool Filter(App& app, const MSG& message) {
         for (auto& [handle, window] : app.windows) {
             if (window->palette != top) continue;
             auto keepAlive = window;
+            if (Composing(window->query)) return false;
             if (key == VK_ESCAPE) {
                 window->ClosePalette();
                 return true;
@@ -2366,6 +2399,7 @@ static bool Filter(App& app, const MSG& message) {
         return false;
     }
     auto window = located->second;
+    if (message.hwnd == window->address && Composing(window->address)) return false;
     if (window->palette && window->mode == PaletteMode::Address && message.hwnd == window->address) {
         if (!Ctrl() && !Alt() && (key == VK_UP || key == VK_DOWN)) {
             window->StepResult(key == VK_UP ? -1 : 1);
@@ -2404,6 +2438,7 @@ static bool Filter(App& app, const MSG& message) {
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+    const auto processStarted = std::chrono::steady_clock::now();
     if (FAILED(OleInitialize(nullptr))) return 1;
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&controls);
@@ -2449,8 +2484,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, app.drawing.GetAddressOf());
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
             reinterpret_cast<IUnknown**>(app.writing.GetAddressOf()));
-        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-            IID_PPV_ARGS(&app.imaging));
+        app.processStarted = processStarted;
+        wchar_t tracePath[32768]{};
+        DWORD length = GetEnvironmentVariableW(L"VIBE_STARTUP_TRACE", tracePath, ARRAYSIZE(tracePath));
+        if (length && length < ARRAYSIZE(tracePath)) app.startupTracePath.assign(tracePath, length);
+        app.StartupMark(L"load-profile");
         app.Load();
         if (app.Register()) {
             const bool recover = external.empty() && app.unclean && !app.saved.empty() &&
