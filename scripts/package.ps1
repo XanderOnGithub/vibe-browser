@@ -12,7 +12,7 @@ function Sign-Release([string]$Path) {
 }
 Sign-Release $app
 Copy-Item $app dist/VibeBrowser.exe
-Compress-Archive -Force -Path $app, README.md, THIRD_PARTY_NOTICES.md -DestinationPath dist/VibeBrowser-x64.zip
+Compress-Archive -Force -Path $app, README.md, VERIFICATION.md, THIRD_PARTY_NOTICES.md -DestinationPath dist/VibeBrowser-x64.zip
 $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
 if (!$iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
 if (!(Test-Path $iscc)) { throw 'Inno Setup 6 is required to create the installer.' }
