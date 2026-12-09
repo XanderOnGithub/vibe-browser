@@ -40,8 +40,8 @@ var
   ClientKey: String;
   ResultCode: Integer;
 begin
-  if CurStep <> ssPostInstall then Exit;
-  ClientKey := 'Software\Microsoft\EdgeUpdate\Clients\{F1E7E4E4-AC18-4B92-A9B3-388C36EE4448}';
+  if (CurStep <> ssPostInstall) or WizardSilent then Exit;
+  ClientKey := 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
   if (RegQueryStringValue(HKLM32, ClientKey, 'pv', Version) and (Version <> '0.0.0.0') and (Version <> '')) or
      (RegQueryStringValue(HKCU, ClientKey, 'pv', Version) and (Version <> '0.0.0.0') and (Version <> '')) then Exit;
   if MsgBox('Vibe Browser requires Microsoft Edge WebView2 Evergreen Runtime. Open the official Microsoft download page?', mbInformation, MB_YESNO) = IDYES then
