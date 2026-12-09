@@ -6,6 +6,18 @@ import sys
 
 
 class FixtureHandler(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/download":
+            return super().do_GET()
+        body = b"Vibe Browser smoke fixture"
+        filename = f"vibe-smoke-{self.server.server_port}.txt"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.end_headers()
+        self.wfile.write(body)
+
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
         super().end_headers()

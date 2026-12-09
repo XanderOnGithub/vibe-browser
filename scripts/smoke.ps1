@@ -134,11 +134,22 @@ try {
         $app.MainWindowTitle -like 'Vibe Smoke Fixture Two*'
     } | Out-Null
 
+    [BrowserTest]::SendCommand($window, 0x0111, [IntPtr]129, [IntPtr]::Zero) | Out-Null
+    [BrowserTest]::SendMessage($address, 0x000c, [IntPtr]::Zero, "$baseUrl/third.html") | Out-Null
+    [BrowserTest]::PostMessage($address, 0x0100, [IntPtr]13, [IntPtr]::Zero) | Out-Null
+    Wait-For 'the second tab navigating before being moved' {
+        $app.Refresh()
+        $app.MainWindowTitle -like 'Vibe Smoke Fixture Three*'
+    } | Out-Null
     [BrowserTest]::PostMessage($window, 0x0111, [IntPtr]142, [IntPtr]::Zero) | Out-Null
     $moved = Wait-For 'a separate native window for the moved tab' {
-        $candidate = [BrowserTest]::FindWindow('VibeBrowser.Window', 'Vibe Smoke Fixture Two — Vibe Browser')
+        $candidate = [BrowserTest]::FindWindow('VibeBrowser.Window', 'Vibe Smoke Fixture Three — Vibe Browser')
         if ($candidate -ne [IntPtr]::Zero -and $candidate -ne $window) { $candidate }
     }
+    [BrowserTest]::PostMessage($moved, 0x0111, [IntPtr]100, [IntPtr]::Zero) | Out-Null
+    Wait-For 'the moved tab retaining its back history' {
+        [BrowserTest]::FindWindow('VibeBrowser.Window', 'Vibe Smoke Fixture Two — Vibe Browser') -eq $moved
+    } | Out-Null
     [BrowserTest]::PostMessage($moved, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 
     $requestCount = @(Select-String -Path $httpLog -SimpleMatch 'GET /index.html').Count
@@ -150,6 +161,18 @@ try {
         @(Select-String -Path $httpLog -SimpleMatch 'GET /index.html').Count -gt $requestCount
     } 35 | Out-Null
     Write-Host 'WebView2 browser-process recovery passed.'
+
+    # The fixture uses a per-run filename. Clean up only this test file.
+    $downloads = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path
+    $downloadFile = Join-Path $downloads "vibe-smoke-$port.txt"
+    [BrowserTest]::SendCommand($window, 0x0111, [IntPtr]129, [IntPtr]::Zero) | Out-Null
+    [BrowserTest]::SendMessage($address, 0x000c, [IntPtr]::Zero, "$baseUrl/download") | Out-Null
+    [BrowserTest]::PostMessage($address, 0x0100, [IntPtr]13, [IntPtr]::Zero) | Out-Null
+    Wait-For 'the downloaded fixture bytes' {
+        (Test-Path $downloadFile) -and (Get-Content $downloadFile -Raw) -eq "Vibe Browser smoke fixture"
+    } | Out-Null
+    Remove-Item $downloadFile
+    Write-Host 'Native WebView2 download passed.'
 
     Wait-For 'startup stage trace' { Test-Path $trace } | Out-Null
     Get-Content $trace | ForEach-Object { Write-Host "First launch: $_ ms" }
