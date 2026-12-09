@@ -26,7 +26,7 @@ if(MSVC)
   target_link_options(VibeBrowser PRIVATE /MANIFEST:NO)
 endif()
 target_link_libraries(VibeBrowser PRIVATE navigation "${sdk}/build/native/${arch}/WebView2LoaderStatic.lib"
-  comctl32 dwmapi d2d1 dwrite ole32 oleaut32 shell32 shlwapi user32 gdi32 version advapi32 uuid)
+  comctl32 dwmapi windowscodecs msimg32 d2d1 dwrite ole32 oleaut32 shell32 shlwapi user32 gdi32 version advapi32 uuid)
 if(MSVC)
   foreach(target navigation VibeBrowser)
     target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /EHsc)

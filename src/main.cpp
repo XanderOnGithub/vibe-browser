@@ -9,6 +9,7 @@
 #include <shlobj.h>
 #include <WebView2.h>
 #include <wrl.h>
+#include <wincodec.h>
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -45,7 +46,7 @@ enum Id {
     Back = 100, Forward, Reload, Address, More, NewTab, NewWindow, Quick,
     CloseTab, Reopen, NextTab, PreviousTab, History, Downloads, Settings,
     About, Exit, Find, FindNext, FindPrevious, Print, SavePage, ZoomIn, ZoomOut,
-    ZoomReset, Fullscreen, DevTools, HardReload, Escape, FocusAddress,
+    ZoomReset, Fullscreen, DevTools, HardReload, Dismiss, FocusAddress,
     ThemeSystem, ThemeLight, ThemeDark, RestoreSession, SleepTabs, SaveAs,
     ClearData, DefaultApps, CloseOther, CloseRight, Duplicate, Mute, Detach,
     ScrollLeft, ScrollRight, RefreshDownloadList, SelectNumber = 200,
@@ -165,12 +166,15 @@ struct Tab {
     std::function<void(ICoreWebView2*)> popup;
     std::chrono::steady_clock::time_point hiddenAt{};
     HWND button{}, close{};
+    HBITMAP favicon{};
+    uint64_t iconRequest{};
     bool creating{}, loading{}, failed{}, audio{}, muted{}, suspending{}, resumeAfterSuspend{};
     bool focusOnReady{};
     ~Tab() {
         state = State::Closing;
         if (popup) popup(nullptr);
         if (controller) controller->Close();
+        if (favicon) DeleteObject(favicon);
         if (button) DestroyWindow(button);
         if (close) DestroyWindow(close);
         state = State::Closed;
@@ -192,6 +196,7 @@ public:
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ID2D1Factory> drawing;
     ComPtr<IDWriteFactory> writing;
+    ComPtr<IWICImagingFactory> imaging;
     std::vector<Visit> history;
     std::vector<std::wstring> closed;
     std::vector<Download> downloads;
@@ -233,7 +238,7 @@ public:
     size_t active{}, scroll{}, lastVisible{};
     UINT dpi{96};
     bool dark{}, contrast{}, editing{}, filling{}, closing{}, browserFull{}, websiteFull{};
-    bool popupFilling{}, normalChrome{true};
+    bool popupFilling{};
     WINDOWPLACEMENT normalPlacement{sizeof(WINDOWPLACEMENT)};
     DWORD normalStyle{};
     int chromeHeight{};
@@ -258,6 +263,7 @@ public:
         std::function<void(ICoreWebView2*)> popup = {});
     void Ensure(Tab&);
     void Attach(Tab&);
+    void LoadIconForTab(Tab&, ICoreWebView2_15*);
     void Select(size_t, bool focus = false);
     void Close(size_t, bool remember = true);
     void Update(bool updateText = true);
@@ -544,6 +550,12 @@ void Window::Theme() {
             break;
         }
     }
+    if (app.writing) {
+        textFormat.Reset();
+        app.writing->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f * dpi / 96.0f, L"", &textFormat);
+        if (textFormat) textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
     InvalidateRect(hwnd, nullptr, TRUE);
 }
 
@@ -594,7 +606,7 @@ void Window::Layout(bool reveal) {
     const int addressStart = gap * 2 + button * 3;
     const bool insecure = Current() && Current()->url.starts_with(L"http://");
     const int securityWidth = insecure ? Scale(81) : 0;
-    place(identity, addressStart + gap, barY + Scale(6), securityWidth, row, insecure);
+    place(identity, addressStart + gap, barY + Scale(6), securityWidth, row, insecure && (!textFormat || contrast));
     place(address, addressStart + securityWidth + gap, barY + Scale(4),
         width - addressStart - securityWidth - button - gap * 3, Scale(23));
     place(more, width - gap - button, barY, button, row);
@@ -634,18 +646,20 @@ void Window::Paint() {
                 target->FillRectangle(D2D1::RectF(0, static_cast<float>(Scale(Strip)),
                     static_cast<float>(rect.right), static_cast<float>(chromeHeight)), brush.Get());
                 brush->SetColor(D2D1::ColorF(static_cast<UINT32>(dark ? 0x282828 : 0xFFFFFF)));
-                const bool insecure = Current() && Current()->url.starts_with(L"http://");
                 const float leftEdge = static_cast<float>(Scale(106));
                 const float rightEdge = static_cast<float>(rect.right - Scale(42));
                 auto field = D2D1::RectF(leftEdge, static_cast<float>(Scale(39)),
                     std::max(leftEdge, rightEdge), static_cast<float>(Scale(66)));
                 target->FillRoundedRectangle(D2D1::RoundedRect(field, static_cast<float>(Scale(5)),
                     static_cast<float>(Scale(5))), brush.Get());
-                if (insecure && textFormat) {
-                    constexpr wchar_t label[] = L"Not secure";
+
+                if (Current() && Current()->url.starts_with(L"http://") && textFormat) {
+                    constexpr wchar_t insecure[] = L"Not secure";
+                    auto label = field;
+                    label.left += static_cast<float>(Scale(8));
+                    label.right = label.left + static_cast<float>(Scale(75));
                     brush->SetColor(D2D1::ColorF(static_cast<UINT32>(dark ? 0xF2F2F2 : 0x202020)));
-                    field.left += static_cast<float>(Scale(7));
-                    target->DrawText(label, ARRAYSIZE(label) - 1, textFormat.Get(), field, brush.Get());
+                    target->DrawText(insecure, ARRAYSIZE(insecure) - 1, textFormat.Get(), label, brush.Get());
                 }
                 brush->SetColor(D2D1::ColorF(static_cast<UINT32>(dark ? 0x343434 : 0xDEDEDE)));
                 const float line = static_cast<float>(chromeHeight) - 0.5f;
@@ -726,15 +740,15 @@ void Window::Ensure(Tab& tab) {
             controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         return S_OK;
     };
-    const auto status = app.environment->CreateCoreWebView2Controller(hwnd,
+    const auto result = app.environment->CreateCoreWebView2Controller(hwnd,
         Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(complete).Get());
-    if (FAILED(status)) complete(status, nullptr);
+    if (FAILED(result)) complete(result, nullptr);
 }
 
 #define TAB_EVENT(Event, Interface, Sender, Args, ...) \
     Event(Callback<Interface>([weak, id](Sender*, Args* args) -> HRESULT { \
         auto self = weak.lock(); auto current = self && !self->closing ? self->Lookup(id) : nullptr; \
-        if (current) { __VA_ARGS__ } return S_OK; \
+        if (current) { __VA_ARGS__; } return S_OK; \
     }).Get(), &token)
 
 void Window::Attach(Tab& tab) {
@@ -824,6 +838,14 @@ void Window::Attach(Tab& tab) {
         download->TAB_EVENT(add_DownloadStarting, ICoreWebView2DownloadStartingEventHandler,
             ICoreWebView2, ICoreWebView2DownloadStartingEventArgs, self->StartDownload(args));
     }
+    ComPtr<ICoreWebView2_15> favicons;
+    if (SUCCEEDED(tab.web.As(&favicons))) {
+        favicons->TAB_EVENT(add_FaviconChanged, ICoreWebView2FaviconChangedEventHandler,
+            ICoreWebView2, IUnknown,
+            (void)args;
+            ComPtr<ICoreWebView2_15> view;
+            if (SUCCEEDED(current->web.As(&view))) self->LoadIconForTab(*current, view.Get()));
+    }
     ComPtr<ICoreWebView2_8> audio;
     if (SUCCEEDED(tab.web.As(&audio))) {
         audio->TAB_EVENT(add_IsDocumentPlayingAudioChanged,
@@ -868,6 +890,51 @@ void Window::Attach(Tab& tab) {
     Visibility();
 }
 #undef TAB_EVENT
+
+void Window::LoadIconForTab(Tab& tab, ICoreWebView2_15* web) {
+    const auto request = ++tab.iconRequest;
+    const auto id = tab.id;
+    auto weak = weak_from_this();
+    web->GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+        Callback<ICoreWebView2GetFaviconCompletedHandler>(
+        [weak, request, id](HRESULT status, IStream* stream) -> HRESULT {
+            auto window = weak.lock();
+            auto item = window && !window->closing ? window->Lookup(id) : nullptr;
+            if (!item || item->iconRequest != request) return S_OK;
+            if (item->favicon) DeleteObject(item->favicon);
+            item->favicon = nullptr;
+            auto* factory = window->app.imaging.Get();
+            ComPtr<IWICBitmapDecoder> decoder;
+            ComPtr<IWICBitmapFrameDecode> frame;
+            ComPtr<IWICBitmapScaler> scaler;
+            ComPtr<IWICFormatConverter> converter;
+            constexpr UINT size = 24;
+            UINT width{}, height{};
+            if (factory && SUCCEEDED(status) && stream &&
+                SUCCEEDED(factory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+                SUCCEEDED(decoder->GetFrame(0, &frame)) &&
+                SUCCEEDED(frame->GetSize(&width, &height)) && width <= 1024 && height <= 1024 &&
+                SUCCEEDED(factory->CreateBitmapScaler(&scaler)) &&
+                SUCCEEDED(scaler->Initialize(frame.Get(), size, size, WICBitmapInterpolationModeFant)) &&
+                SUCCEEDED(factory->CreateFormatConverter(&converter)) &&
+                SUCCEEDED(converter->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) {
+                BITMAPINFO info{};
+                info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                info.bmiHeader.biWidth = size;
+                info.bmiHeader.biHeight = -static_cast<LONG>(size);
+                info.bmiHeader.biPlanes = 1;
+                info.bmiHeader.biBitCount = 32;
+                void* pixels{};
+                HBITMAP icon = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+                if (icon && SUCCEEDED(converter->CopyPixels(nullptr, size * 4, size * size * 4,
+                    static_cast<BYTE*>(pixels)))) item->favicon = icon;
+                else if (icon) DeleteObject(icon);
+            }
+            InvalidateRect(item->button, nullptr, FALSE);
+            return S_OK;
+        }).Get());
+}
 
 void Window::Select(size_t index, bool focus) {
     if (index >= tabs.size()) return;
@@ -942,11 +1009,11 @@ void Window::Sleep() {
         tab->suspending = true;
         tab->resumeAfterSuspend = false;
         auto result = view->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
-            [weak, id](HRESULT status, BOOL successful) -> HRESULT {
+            [weak, id](HRESULT resultCode, BOOL successful) -> HRESULT {
                 if (auto window = weak.lock(); window && !window->closing)
                     if (auto item = window->Lookup(id)) {
                         item->suspending = false;
-                        if (SUCCEEDED(status) && successful) {
+                        if (SUCCEEDED(resultCode) && successful) {
                             item->state = State::Suspended;
                             if (item->resumeAfterSuspend) window->Visibility();
                         }
@@ -968,6 +1035,7 @@ void Window::Update(bool updateText) {
     EnableWindow(back, canBack);
     EnableWindow(forward, canForward);
     SetWindowTextW(reload, tab->loading ? L"Stop loading" : L"Reload");
+    SetWindowTextW(identity, tab->url.starts_with(L"http://") ? L"Not secure" : L"");
     if (updateText && !editing) {
         filling = true;
         const auto displayed = WebAddress(tab->url);
@@ -1473,7 +1541,7 @@ int Window::Shortcut(UINT key) const {
     if (key == VK_F11) return Fullscreen;
     if (key == VK_F12) return DevTools;
     if (key == VK_ESCAPE) {
-        if (GetFocus() == address || (Current() && Current()->loading)) return Escape;
+        if (GetFocus() == address || (Current() && Current()->loading)) return Dismiss;
         return 0;
     }
     if (!Ctrl()) return 0;
@@ -1557,7 +1625,7 @@ void Window::Command(int action) {
             SendMessageW(address, EM_SETSEL, 0, -1);
         }
         break;
-    case Escape:
+    case Dismiss:
         if (GetFocus() == address) {
             editing = false;
             Update();
@@ -1701,11 +1769,6 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_CREATE: {
         dpi = GetDpiForWindow(hwnd);
         Theme();
-        if (app.writing) {
-            app.writing->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f * dpi / 96.0f, L"", &textFormat);
-            if (textFormat) textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        }
         back = Button(*this, L"Back", Back);
         forward = Button(*this, L"Forward", Forward);
         reload = Button(*this, L"Reload", Reload);
@@ -1791,6 +1854,18 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         case TabButton:
             bounds.left += Scale(7);
             flags = (flags & ~DT_CENTER) | DT_LEFT;
+            if (auto tab = Lookup(id); tab && tab->favicon) {
+                const int iconSize = Scale(16);
+                HDC memory = CreateCompatibleDC(item->hDC);
+                if (memory) {
+                    auto bitmap = SelectObject(memory, tab->favicon);
+                    AlphaBlend(item->hDC, bounds.left, (bounds.bottom - bounds.top - iconSize) / 2,
+                        iconSize, iconSize, memory, 0, 0, 24, 24, {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
+                    SelectObject(memory, bitmap);
+                    DeleteDC(memory);
+                    bounds.left += iconSize + Scale(5);
+                }
+            }
             if (bounds.right - bounds.left < Scale(20)) label.clear();
             break;
         default: break;
@@ -1903,6 +1978,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         if (font) DeleteObject(font);
         if (background) DeleteObject(background);
         if (inputBrush) DeleteObject(inputBrush);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         app.windows.erase(hwnd);
         if (app.windows.empty()) PostQuitMessage(0);
         else if (!app.quitting) app.Save(false);
@@ -2058,6 +2134,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, app.drawing.GetAddressOf());
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
             reinterpret_cast<IUnknown**>(app.writing.GetAddressOf()));
+        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(&app.imaging));
         app.Load();
         if (app.Register()) {
             const bool recover = external.empty() && app.unclean && !app.saved.empty() &&
