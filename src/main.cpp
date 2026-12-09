@@ -37,6 +37,7 @@ constexpr UINT TabDropMessage = WM_APP + 4;
 constexpr UINT TabWheelMessage = WM_APP + 5;
 constexpr UINT StatusMessage = WM_APP + 6;
 constexpr UINT DeferredMessage = WM_APP + 7;
+constexpr UINT RecoverMessage = WM_APP + 8;
 constexpr UINT_PTR SaveTimer = 1;
 constexpr UINT_PTR SleepTimer = 2;
 constexpr int Strip = 34, Toolbar = 38;
@@ -55,9 +56,9 @@ enum Id {
 };
 
 enum class State { Creating, Loading, Ready, Hidden, Suspended, Failed, Closing, Closed };
-enum class PaletteMode { Search, History, Downloads, Find };
+enum class PaletteMode { Search, History, Downloads, Find, Address };
 enum class RowAction { Navigate, Switch, Download };
-struct Row { RowAction action; std::wstring label, value; UINT_PTR id{}; };
+struct Row { RowAction action; std::wstring label, value; UINT_PTR id{}; std::wstring detail{}; };
 struct Visit { std::wstring url, title; long long time{}; unsigned count{}; };
 struct SavedWindow { RECT rect{}; bool maximized{}; size_t selected{}; std::vector<std::wstring> urls; };
 
@@ -158,7 +159,11 @@ public:
     }
 };
 
+class Window;
+
 struct Tab {
+    std::shared_ptr<std::weak_ptr<Window>> route = std::make_shared<std::weak_ptr<Window>>();
+    unsigned generation{};
     UINT_PTR id{};
     State state{State::Creating};
     std::wstring url = Home, title = L"New tab";
@@ -169,7 +174,7 @@ struct Tab {
     HWND button{}, close{};
     HBITMAP favicon{};
     uint64_t iconRequest{};
-    bool creating{}, loading{}, failed{}, audio{}, muted{}, suspending{}, resumeAfterSuspend{};
+    bool creating{}, loading{}, failed{}, browserLost{}, audio{}, muted{}, suspending{}, resumeAfterSuspend{};
     bool focusOnReady{};
     ~Tab() {
         state = State::Closing;
@@ -218,6 +223,9 @@ public:
     void Record(const std::wstring&, const std::wstring&);
     void PruneHistory();
     void StartRuntime();
+    void RecoverRuntime();
+    ULONGLONG lastRecovery{};
+    unsigned runtimeGeneration{};
     void New(const std::wstring& url = Home, const SavedWindow* previous = nullptr);
     void Quit();
     void Error(HRESULT error);
@@ -240,7 +248,14 @@ public:
     size_t active{}, scroll{}, lastVisible{};
     UINT dpi{96};
     bool dark{}, contrast{}, editing{}, filling{}, closing{}, browserFull{}, websiteFull{};
-    bool popupFilling{};
+    bool popupFilling{}, glass{};
+    int hoverRow{-1}, chosenAddress{-1}, paletteOffset{};
+    ULONGLONG paletteShown{};
+    bool movingPalette{};
+    bool PaletteFancy() const { return mode == PaletteMode::Search || mode == PaletteMode::Address; }
+    void DrawPaletteRow(const DRAWITEMSTRUCT&);
+    void AddressSuggestions();
+    void StepResult(int direction);
     WINDOWPLACEMENT normalPlacement{sizeof(WINDOWPLACEMENT)};
     DWORD normalStyle{};
     int chromeHeight{};
@@ -275,6 +290,7 @@ public:
     void LoadTab(Tab&, const std::wstring&);
     void Menu(HWND);
     void TabMenu(size_t);
+    void MoveTab(size_t);
     void Configuration();
     void Clear();
     void Command(int);
@@ -442,6 +458,32 @@ void App::StartRuntime() {
             return S_OK;
         }).Get());
     if (FAILED(status)) Error(status);
+}
+
+void App::RecoverRuntime() {
+    if (!environment || starting || windows.empty()) return;
+    lastRecovery = GetTickCount64();
+    ++runtimeGeneration;
+    for (auto& [handle, window] : windows) {
+        window->Full(false, false);
+        for (auto& tab : window->tabs) {
+            ++tab->generation;
+            ++tab->iconRequest;
+            tab->creating = tab->loading = tab->failed = tab->suspending = tab->audio = false;
+            tab->state = State::Creating;
+            tab->browserLost = false;
+            if (tab->popup) {
+                tab->popup(nullptr);
+                tab->popup = {};
+            }
+            if (tab->controller) tab->controller->Close();
+            tab->controller.Reset();
+            tab->web.Reset();
+        }
+        window->Update();
+    }
+    environment.Reset();
+    StartRuntime();
 }
 
 void App::New(const std::wstring& url, const SavedWindow* previous) {
@@ -714,11 +756,12 @@ void Window::Ensure(Tab& tab) {
     tab.failed = false;
     tab.state = State::Creating;
     const auto id = tab.id;
+    const auto generation = tab.generation;
     auto weak = weak_from_this();
-    auto complete = [weak, id](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
+    auto complete = [weak, id, generation](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
         auto window = weak.lock();
         auto current = window && !window->closing ? window->Lookup(id) : nullptr;
-        if (!current || !current->creating) {
+        if (!current || !current->creating || current->generation != generation) {
             if (controller) controller->Close();
             return S_OK;
         }
@@ -749,13 +792,14 @@ void Window::Ensure(Tab& tab) {
 }
 
 #define TAB_EVENT(Event, Interface, Sender, Args, ...) \
-    Event(Callback<Interface>([weak, id](Sender*, Args* args) -> HRESULT { \
-        auto self = weak.lock(); auto current = self && !self->closing ? self->Lookup(id) : nullptr; \
-        if (current) { __VA_ARGS__; } return S_OK; \
+    Event(Callback<Interface>([route = tab.route, id, generation](Sender*, Args* args) -> HRESULT { \
+        auto self = route->lock(); auto current = self && !self->closing ? self->Lookup(id) : nullptr; \
+        if (current && current->generation == generation) { __VA_ARGS__; } return S_OK; \
     }).Get(), &token)
 
 void Window::Attach(Tab& tab) {
-    auto weak = weak_from_this();
+    *tab.route = weak_from_this();
+    const auto generation = tab.generation;
     const auto id = tab.id;
     EventRegistrationToken token{};
     ComPtr<ICoreWebView2Settings> settings;
@@ -819,7 +863,11 @@ void Window::Attach(Tab& tab) {
             current->failed = true;
             current->loading = false;
             current->state = State::Failed;
+            current->browserLost = reason == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
             self->Update(false);
+            if (reason == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED &&
+                (!self->app.lastRecovery || GetTickCount64() - self->app.lastRecovery > 60000))
+                PostMessageW(self->hwnd, RecoverMessage, self->app.runtimeGeneration, 0);
         });
     tab.web->TAB_EVENT(add_NewWindowRequested, ICoreWebView2NewWindowRequestedEventHandler,
         ICoreWebView2, ICoreWebView2NewWindowRequestedEventArgs, self->NewWebWindow(args));
@@ -1198,27 +1246,68 @@ void Window::StartDownload(ICoreWebView2DownloadStartingEventArgs* args) {
 void Window::OpenPalette(PaletteMode selected) {
     if (palette) ClosePalette(false);
     mode = selected;
+    hoverRow = chosenAddress = -1;
+    movingPalette = false;
+    paletteOffset = 0;
+    const bool anchored = mode == PaletteMode::Address;
     previousFocus = GetFocus();
-    HWND popup = CreateWindowExW(WS_EX_TOOLWINDOW, L"VibeBrowser.Palette",
+    HWND popup = CreateWindowExW(WS_EX_TOOLWINDOW | (anchored ? WS_EX_NOACTIVATE : 0), L"VibeBrowser.Palette",
         mode == PaletteMode::Find ? L"Find in page" : mode == PaletteMode::History ? L"History" :
-        mode == PaletteMode::Downloads ? L"Downloads" : L"Quick Search",
+        mode == PaletteMode::Downloads ? L"Downloads" : anchored ? L"Address suggestions" : L"Quick Search",
         WS_POPUP | WS_BORDER | WS_CLIPCHILDREN, 0, 0, 0, 0, hwnd, nullptr, app.module, this);
     if (!popup) return;
     palette = popup;
     const BOOL darkCaption = dark;
     DwmSetWindowAttribute(palette, 20, &darkCaption, sizeof(darkCaption));
-    query = Control(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP, PaletteInput, palette);
+    const int rounded = 2;
+    DwmSetWindowAttribute(palette, DWMWA_WINDOW_CORNER_PREFERENCE, &rounded, sizeof(rounded));
+    glass = false;
+    if (mode == PaletteMode::Search && !contrast) {
+        const int acrylic = 3;
+        const MARGINS margins{-1, -1, -1, -1};
+        BOOL composition{};
+        DWORD transparency = 1, size = sizeof(transparency);
+        RegGetValueW(HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &transparency, &size);
+        glass = transparency && SUCCEEDED(DwmIsCompositionEnabled(&composition)) && composition &&
+            SUCCEEDED(DwmSetWindowAttribute(palette, DWMWA_SYSTEMBACKDROP_TYPE, &acrylic, sizeof(acrylic))) &&
+            SUCCEEDED(DwmExtendFrameIntoClientArea(palette, &margins));
+    }
+    query = anchored ? address : Control(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP, PaletteInput, palette);
+    if (!anchored) {
     SendMessageW(query, EM_SETLIMITTEXT, 32768, 0);
     SendMessageW(query, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(
         selected == PaletteMode::History ? L"Filter history" : selected == PaletteMode::Find ?
         L"Find in page" : selected == PaletteMode::Search ? L"Search or enter a URL…" : L"Filter downloads"));
-    results = Control(WC_LISTBOXW, L"", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP,
+        SendMessageW(query, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(Scale(9), Scale(9)));
+    }
+    results = Control(WC_LISTBOXW, L"", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_TABSTOP |
+        (PaletteFancy() ? LBS_OWNERDRAWFIXED | LBS_HASSTRINGS : WS_VSCROLL),
         PaletteList, palette);
     if (selected == PaletteMode::Find) SetWindowTextW(query, findText.c_str());
+    BOOL animations{};
+    if (mode == PaletteMode::Search && !contrast &&
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0) && animations) {
+        movingPalette = true;
+        paletteOffset = Scale(6);
+        paletteShown = GetTickCount64();
+    }
     BuildRows();
-    ShowWindow(palette, SW_SHOW);
-    SetFocus(query);
-    SendMessageW(query, EM_SETSEL, 0, -1);
+    if (anchored && rows.empty()) {
+        ClosePalette(false);
+        return;
+    }
+    ShowWindow(palette, anchored ? SW_SHOWNOACTIVATE : SW_SHOW);
+    if (!anchored) {
+        SetFocus(query);
+        SendMessageW(query, EM_SETSEL, 0, -1);
+    }
+    if (movingPalette && !SetTimer(palette, 2, 15, nullptr)) {
+        movingPalette = false;
+        paletteOffset = 0;
+        BuildRows();
+    }
     if (selected == PaletteMode::Downloads) SetTimer(palette, 1, 750, nullptr);
 }
 
@@ -1226,6 +1315,8 @@ void Window::ClosePalette(bool restoreFocus) {
     if (!palette) return;
     const auto popup = palette;
     palette = query = results = nullptr;
+    movingPalette = false;
+    chosenAddress = hoverRow = -1;
     DestroyWindow(popup);
     rows.clear();
     if (restoreFocus && !closing && GetForegroundWindow() == hwnd) {
@@ -1247,27 +1338,31 @@ void Window::BuildRows() {
         return filter.empty() || Fold(title).find(filter) != std::wstring::npos ||
             Fold(url).find(filter) != std::wstring::npos;
     };
-    if (mode == PaletteMode::Search) {
+    if (PaletteFancy() && !input.empty()) {
         auto addressValue = ResolveAddress(input);
         const auto search = GoogleQuery(input);
         const bool direct = !addressValue.empty() && addressValue != search;
-        if (direct) rows.push_back({RowAction::Navigate, L"Open " + addressValue, addressValue});
+        if (direct) rows.push_back({RowAction::Navigate, L"Open website", addressValue, 0, addressValue});
         if (!filter.empty()) {
             for (const auto& [handle, window] : app.windows)
                 for (const auto& tab : window->tabs) {
                     if (rows.size() >= 4) break;
                     if (matches(tab->title, tab->url))
-                        rows.push_back({RowAction::Switch, L"Switch to " + tab->title, tab->url, tab->id});
+                        rows.push_back({RowAction::Switch, tab->title, tab->url, tab->id, L"Switch to tab  ·  " + tab->url});
                 }
         }
-        if (!search.empty()) rows.push_back({RowAction::Navigate, L"Search Google for " + input, search});
+        if (!search.empty()) rows.push_back({RowAction::Navigate, L"Search Google", search, 0, input});
     }
-    if (mode == PaletteMode::History || (mode == PaletteMode::Search && !filter.empty())) {
-        const size_t maximum = mode == PaletteMode::Search ? 6 : 250;
+    if (mode == PaletteMode::History || (PaletteFancy() && !filter.empty())) {
+        const size_t maximum = PaletteFancy() ? 6 : 250;
         for (const auto& visit : app.history) {
             if (rows.size() >= maximum) break;
-            if (matches(visit.title, visit.url)) rows.push_back({RowAction::Navigate,
-                visit.title + L"  ·  " + visit.url, visit.url});
+            if (matches(visit.title, visit.url) && (!PaletteFancy() || std::ranges::none_of(rows,
+                [&](const Row& row) { return row.value == visit.url; }))) {
+                if (PaletteFancy()) rows.push_back({RowAction::Navigate, visit.title.empty() ?
+                    visit.url : visit.title, visit.url, 0, L"History  ·  " + visit.url});
+                else rows.push_back({RowAction::Navigate, visit.title + L"  ·  " + visit.url, visit.url});
+            }
         }
     }
     if (mode == PaletteMode::Downloads) {
@@ -1294,13 +1389,17 @@ void Window::BuildRows() {
     }
     SendMessageW(results, WM_SETREDRAW, FALSE, 0);
     SendMessageW(results, LB_RESETCONTENT, 0, 0);
-    for (const auto& row : rows) SendMessageW(results, LB_ADDSTRING, 0,
-        reinterpret_cast<LPARAM>(row.label.c_str()));
+    hoverRow = -1;
+    for (const auto& row : rows) {
+        auto accessible = row.detail.empty() ? row.label : row.label + L" — " + row.detail;
+        SendMessageW(results, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(accessible.c_str()));
+    }
+    if (PaletteFancy()) SendMessageW(results, LB_SETITEMHEIGHT, 0, Scale(46));
     const bool emptyList = rows.empty() && (mode == PaletteMode::History || mode == PaletteMode::Downloads);
     if (emptyList) SendMessageW(results, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(
         mode == PaletteMode::History ? L"No matching pages" : L"No matching downloads"));
     if (!rows.empty()) SendMessageW(results, LB_SETCURSEL,
-        hasListFocus || mode == PaletteMode::Downloads ?
+        mode == PaletteMode::Address ? chosenAddress : hasListFocus || mode == PaletteMode::Downloads ?
             std::clamp(oldSelection, 0, static_cast<int>(rows.size()) - 1) : 0, 0);
     SendMessageW(results, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(results, nullptr, TRUE);
@@ -1309,21 +1408,92 @@ void Window::BuildRows() {
     MONITORINFO monitor{sizeof(monitor)};
     GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
     const auto& work = monitor.rcWork;
-    const int width = std::min(Scale(560), static_cast<int>(work.right - work.left));
+    const bool anchored = mode == PaletteMode::Address;
+    const bool fancy = PaletteFancy();
+    RECT anchor{};
+    GetWindowRect(address, &anchor);
+    const int idealWidth = anchored ? std::max(Scale(300), static_cast<int>(anchor.right - anchor.left)) : Scale(576);
+    const int width = std::min(idealWidth, static_cast<int>(work.right - work.left));
     const int line = std::max(Scale(21), static_cast<int>(SendMessageW(results, LB_GETITEMHEIGHT, 0, 0)));
-    const int limit = mode == PaletteMode::Search ? 6 : 12;
+    const int limit = fancy ? 6 : 12;
     const int lines = emptyList ? 1 : std::min(static_cast<int>(rows.size()), limit);
-    const int height = Scale(40) + line * lines + Scale(lines ? 8 : 0);
-    const int x = std::clamp(static_cast<int>((owner.left + owner.right - width) / 2),
+    const int height = std::min(static_cast<int>(work.bottom - work.top),
+        Scale(anchored ? 12 : fancy ? 64 : 43) + line * lines + Scale(fancy && !anchored && lines ? 28 : 0));
+    const int x = std::clamp(anchored ? static_cast<int>(anchor.left) :
+        static_cast<int>((owner.left + owner.right - width) / 2),
         static_cast<int>(work.left), static_cast<int>(work.right) - width);
-    const int y = std::clamp(static_cast<int>(owner.top + (owner.bottom - owner.top - height) / 3),
-        static_cast<int>(work.top), static_cast<int>(work.bottom) - height);
+    const int desiredY = anchored ? anchor.bottom + Scale(9) :
+        owner.top + (owner.bottom - owner.top) / 4 - Scale(24) - paletteOffset;
+    const int y = std::clamp(desiredY, static_cast<int>(work.top), static_cast<int>(work.bottom) - height);
     SetWindowPos(palette, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(query, nullptr, Scale(11), Scale(10), width - Scale(24), Scale(25),
-        SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(results, nullptr, Scale(8), Scale(38), width - Scale(18), line * lines + Scale(3),
+    if (!anchored) SetWindowPos(query, nullptr, Scale(16), Scale(fancy ? 18 : 9), width - Scale(34),
+        Scale(fancy ? 30 : 25), SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(results, nullptr, Scale(6), Scale(anchored ? 4 : fancy ? 59 : 37),
+        width - Scale(14), std::min(line * lines, height - Scale(anchored ? 10 : fancy ? 65 : 40)),
         SWP_NOZORDER | SWP_NOACTIVATE | (lines ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    InvalidateRect(palette, nullptr, TRUE);
     popupFilling = false;
+}
+
+void Window::AddressSuggestions() {
+    if (GetFocus() != address || !editing) return;
+    if (ReadText(address).empty()) {
+        if (palette && mode == PaletteMode::Address) ClosePalette(false);
+        return;
+    }
+    if (!palette) OpenPalette(PaletteMode::Address);
+    else if (mode == PaletteMode::Address) {
+        chosenAddress = -1;
+        BuildRows();
+    }
+}
+
+void Window::StepResult(int direction) {
+    const auto count = static_cast<int>(rows.size());
+    if (!count) return;
+    const auto current = static_cast<int>(SendMessageW(results, LB_GETCURSEL, 0, 0));
+    const int next = current < 0 ? (direction > 0 ? 0 : count - 1) : (current + count + direction) % count;
+    SendMessageW(results, LB_SETCURSEL, next, 0);
+    if (mode == PaletteMode::Address) chosenAddress = next;
+    InvalidateRect(results, nullptr, FALSE);
+}
+
+void Window::DrawPaletteRow(const DRAWITEMSTRUCT& item) {
+    if (item.itemID >= rows.size()) return;
+    const auto& row = rows[item.itemID];
+    auto dc = item.hDC;
+    const auto& bounds = item.rcItem;
+    const bool selected = (item.itemState & ODS_SELECTED) != 0;
+    const bool hovered = hoverRow == static_cast<int>(item.itemID);
+    const auto surface = contrast ? GetSysColor(COLOR_WINDOW) : dark ? RGB(33, 35, 38) : RGB(250, 250, 251);
+    const auto accent = contrast ? GetSysColor(COLOR_HIGHLIGHT) : dark ? RGB(54, 64, 79) : RGB(226, 237, 251);
+    const auto ink = contrast ? GetSysColor(selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT) :
+        dark ? RGB(248, 249, 251) : RGB(28, 31, 39);
+    const auto detail = contrast ? ink : dark ? RGB(178, 190, 207) : RGB(75, 89, 110);
+    SetDCBrushColor(dc, surface);
+    FillRect(dc, &bounds, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    if (selected || hovered) {
+        SetDCBrushColor(dc, selected ? accent : dark ? RGB(42, 46, 52) : RGB(238, 241, 246));
+        const auto previousBrush = SelectObject(dc, GetStockObject(DC_BRUSH));
+        const auto pen = SelectObject(dc, GetStockObject(NULL_PEN));
+        RoundRect(dc, bounds.left + Scale(3), bounds.top + Scale(2), bounds.right - Scale(3),
+            bounds.bottom - Scale(2), Scale(10), Scale(10));
+        SelectObject(dc, pen);
+        SelectObject(dc, previousBrush);
+    }
+    SetBkMode(dc, TRANSPARENT);
+    RECT glyph{bounds.left + Scale(10), bounds.top, bounds.left + Scale(33), bounds.bottom};
+    const wchar_t* symbol = row.action == RowAction::Switch ? L"▣" :
+        row.detail.starts_with(L"History") ? L"◷" : row.label == L"Search Google" ? L"⌕" : L"↗";
+    SetTextColor(dc, detail);
+    DrawTextW(dc, symbol, -1, &glyph, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    RECT primary{bounds.left + Scale(40), bounds.top + Scale(5), bounds.right - Scale(14), bounds.top + Scale(25)};
+    RECT secondary{primary.left, bounds.top + Scale(24), primary.right, bounds.bottom - Scale(4)};
+    const UINT flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+    SetTextColor(dc, ink);
+    DrawTextW(dc, row.label.c_str(), -1, &primary, flags);
+    SetTextColor(dc, detail);
+    DrawTextW(dc, row.detail.c_str(), -1, &secondary, flags);
 }
 
 void Window::Accept(bool fresh) {
@@ -1484,7 +1654,9 @@ void Window::TabMenu(size_t index) {
     HMENU menu = CreatePopupMenu();
     Item(menu, Duplicate, L"Duplicate tab");
     Item(menu, Mute, tabs[index]->muted ? L"Unmute tab" : L"Mute tab");
-    Item(menu, Detach, L"Open tab URL in new window");
+    Item(menu, Detach, L"Move tab to new window");
+    if (tabs[index]->creating || tabs[index]->suspending || tabs[index]->browserLost)
+        EnableMenuItem(menu, Detach, MF_BYCOMMAND | MF_GRAYED);
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     Item(menu, CloseTab, L"Close tab");
     Item(menu, CloseOther, L"Close other tabs");
@@ -1505,12 +1677,7 @@ void Window::TabMenu(size_t index) {
         Update(false);
         break;
     }
-    case Detach:
-        if (app.windows.size() < 32) {
-            app.New(tab.url);
-            Close(index);
-        }
-        break;
+    case Detach: MoveTab(index); break;
     case CloseTab: Close(index); break;
     case CloseOther:
         Select(index);
@@ -1520,6 +1687,47 @@ void Window::TabMenu(size_t index) {
         for (size_t i = tabs.size(); i > index + 1; --i) Close(i - 1);
         break;
     default: break;
+    }
+}
+
+void Window::MoveTab(size_t index) {
+    if (index >= tabs.size() || app.windows.size() >= 32) return;
+    auto& tab = *tabs[index];
+    if (tab.creating || tab.suspending || tab.browserLost) return;
+    auto destination = std::make_shared<Window>(app);
+    if (!destination->Create(nullptr)) return;
+    app.windows.emplace(destination->hwnd, destination);
+    if (tab.controller) {
+        tab.controller->put_IsVisible(FALSE);
+        if (FAILED(tab.controller->put_ParentWindow(destination->hwnd))) {
+            DestroyWindow(destination->hwnd);
+            Visibility();
+            return;
+        }
+    }
+    const bool selected = index == active;
+    if (selected && websiteFull) Full(false, false);
+    auto moving = std::move(tabs[index]);
+    tabs.erase(tabs.begin() + index);
+    *moving->route = destination;
+    ++moving->iconRequest;
+    DestroyWindow(moving->button);
+    DestroyWindow(moving->close);
+    moving->button = Button(*destination, moving->title.c_str(), TabButton);
+    moving->close = Button(*destination, L"Close tab", TabCloseButton);
+    for (auto control : {moving->button, moving->close})
+        SetWindowLongPtrW(control, GWLP_USERDATA, static_cast<LONG_PTR>(moving->id));
+    destination->tabs.push_back(std::move(moving));
+    ShowWindow(destination->hwnd, SW_SHOWNORMAL);
+    destination->Select(0, true);
+    if (auto controller = destination->Current()->controller)
+        controller->NotifyParentWindowPositionChanged();
+    if (tabs.empty()) DestroyWindow(hwnd);
+    else {
+        if (index < active) --active;
+        if (selected) Select(std::min(active, tabs.size() - 1));
+        else Update();
+        Changed();
     }
 }
 
@@ -1601,7 +1809,8 @@ void Window::Command(int action) {
     case Back: if (web) web->GoBack(); break;
     case Forward: if (web) web->GoForward(); break;
     case Reload:
-        if (web && tab->loading) web->Stop();
+        if (tab && tab->browserLost) app.RecoverRuntime();
+        else if (web && tab->loading) web->Stop();
         else if (web) web->Reload();
         else if (tab) Ensure(*tab);
         break;
@@ -1648,6 +1857,7 @@ void Window::Command(int action) {
         break;
     case Dismiss:
         if (GetFocus() == address) {
+            if (palette && mode == PaletteMode::Address) ClosePalette(false);
             editing = false;
             Update();
             if (tab && tab->controller) tab->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -1770,7 +1980,29 @@ LRESULT CALLBACK Window::ChromeControl(HWND child, UINT message, WPARAM wparam, 
             }
         }
     }
-    if (message == WM_MOUSEMOVE && (GetWindowLongPtrW(child, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW) {
+    if (control == PaletteList && self->PaletteFancy()) {
+        if (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN) {
+            const auto hit = SendMessageW(child, LB_ITEMFROMPOINT, 0, lparam);
+            const int row = HIWORD(hit) ? -1 : LOWORD(hit);
+            if (message == WM_LBUTTONDOWN && row >= 0 &&
+                static_cast<size_t>(row) < self->rows.size()) {
+                SendMessageW(child, LB_SETCURSEL, row, 0);
+                PostMessageW(self->palette, WM_COMMAND, MAKEWPARAM(PaletteList, LBN_DBLCLK), 0);
+                return 0;
+            }
+            if (message == WM_MOUSEMOVE && row != self->hoverRow) {
+                self->hoverRow = row;
+                TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, child, 0};
+                TrackMouseEvent(&tracking);
+                InvalidateRect(child, nullptr, FALSE);
+            }
+        } else if (message == WM_MOUSELEAVE) {
+            self->hoverRow = -1;
+            InvalidateRect(child, nullptr, FALSE);
+        }
+    }
+    if (message == WM_MOUSEMOVE && GetParent(child) == self->hwnd &&
+        (GetWindowLongPtrW(child, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW) {
         if (!GetPropW(child, L"VibeHover")) {
             SetPropW(child, L"VibeHover", reinterpret_cast<HANDLE>(1));
             TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, child, 0};
@@ -1902,8 +2134,12 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_COMMAND: {
         const int id = LOWORD(wparam), notification = HIWORD(wparam);
         auto child = reinterpret_cast<HWND>(lparam);
-        if (id == Address && notification == EN_CHANGE && !filling) editing = true;
+        if (id == Address && notification == EN_CHANGE && !filling) {
+            editing = true;
+            AddressSuggestions();
+        }
         if (id == Address && notification == EN_KILLFOCUS) {
+            if (palette && mode == PaletteMode::Address) ClosePalette(false);
             editing = false;
             if (!palette) Update();
         }
@@ -1923,6 +2159,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case StatusMessage: {
+        if (palette && mode == PaletteMode::Address) ClosePalette(false);
         auto url = ResolveAddress(ReadText(address));
         if (!url.empty()) {
             Navigate(url, wparam == 2);
@@ -1931,6 +2168,9 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     }
+    case RecoverMessage:
+        if (wparam == app.runtimeGeneration) app.RecoverRuntime();
+        return 0;
     case CommandMessage: Command(static_cast<int>(wparam)); return 0;
     case DeferredMessage: {
         auto actions = std::move(deferred);
@@ -2042,17 +2282,54 @@ LRESULT CALLBACK Window::PopupProcedure(HWND handle, UINT message, WPARAM wparam
     case WM_ERASEBKGND: {
         RECT rect{};
         GetClientRect(handle, &rect);
-        FillRect(reinterpret_cast<HDC>(wparam), &rect, window->background);
+        auto dc = reinterpret_cast<HDC>(wparam);
+        FillRect(dc, &rect, window->glass ? static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)) : window->background);
+        if (window->mode == PaletteMode::Search && !window->rows.empty()) {
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, window->contrast ? GetSysColor(COLOR_WINDOWTEXT) :
+                window->dark ? RGB(204, 210, 219) : RGB(63, 73, 89));
+            auto old = SelectObject(dc, window->font);
+            RECT hint{window->Scale(15), rect.bottom - window->Scale(24),
+                rect.right - window->Scale(15), rect.bottom - window->Scale(5)};
+            DrawTextW(dc, L"↑ ↓  Select      Enter  Open      Esc  Dismiss", -1, &hint,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            if (old) SelectObject(dc, old);
+        }
         return 1;
     }
     case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX:
         return window->Message(message, wparam, lparam);
+    case WM_DRAWITEM:
+        if (wparam == PaletteList) {
+            window->DrawPaletteRow(*reinterpret_cast<const DRAWITEMSTRUCT*>(lparam));
+            return TRUE;
+        }
+        break;
+    case WM_MOUSEACTIVATE:
+        if (window->mode == PaletteMode::Address) return MA_NOACTIVATE;
+        break;
     case WM_ACTIVATE:
-        if (LOWORD(wparam) == WA_INACTIVE && !window->menuActive) PostMessageW(handle, WM_CLOSE, 0, 0);
+        if (window->mode != PaletteMode::Address && LOWORD(wparam) == WA_INACTIVE && !window->menuActive) PostMessageW(handle, WM_CLOSE, 0, 0);
         break;
     case WM_CLOSE: window->ClosePalette(false); return 0;
     case WM_TIMER:
-        if (window->mode == PaletteMode::Downloads) window->BuildRows();
+        if (wparam == 1 && window->mode == PaletteMode::Downloads) window->BuildRows();
+        if (wparam == 2 && window->movingPalette) {
+            const auto elapsed = std::min<ULONGLONG>(100, GetTickCount64() - window->paletteShown);
+            const auto remaining = 100 - elapsed;
+            const int offset = window->Scale(static_cast<int>(6 * remaining * remaining / 10000));
+            if (offset != window->paletteOffset) {
+                RECT bounds{};
+                GetWindowRect(handle, &bounds);
+                SetWindowPos(handle, nullptr, bounds.left, bounds.top + window->paletteOffset - offset,
+                    0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+                window->paletteOffset = offset;
+            }
+            if (elapsed == 100) {
+                KillTimer(handle, 2);
+                window->movingPalette = false;
+            }
+        }
         return 0;
     case WM_COMMAND:
         if (LOWORD(wparam) == PaletteInput && HIWORD(wparam) == EN_CHANGE) window->BuildRows();
@@ -2081,10 +2358,7 @@ static bool Filter(App& app, const MSG& message) {
                 return true;
             }
             if (key == VK_UP || key == VK_DOWN || key == VK_TAB) {
-                const auto selected = SendMessageW(window->results, LB_GETCURSEL, 0, 0);
-                const auto count = static_cast<LRESULT>(window->rows.size());
-                if (count > 0) SendMessageW(window->results, LB_SETCURSEL,
-                    (std::max<LRESULT>(selected, 0) + count + (key == VK_UP || Shift() ? -1 : 1)) % count, 0);
+                window->StepResult(key == VK_UP || (key == VK_TAB && Shift()) ? -1 : 1);
                 return true;
             }
             break;
@@ -2092,6 +2366,16 @@ static bool Filter(App& app, const MSG& message) {
         return false;
     }
     auto window = located->second;
+    if (window->palette && window->mode == PaletteMode::Address && message.hwnd == window->address) {
+        if (!Ctrl() && !Alt() && (key == VK_UP || key == VK_DOWN)) {
+            window->StepResult(key == VK_UP ? -1 : 1);
+            return true;
+        }
+        if (!Alt() && !Shift() && key == VK_RETURN && window->chosenAddress >= 0) {
+            window->Accept(Ctrl());
+            return true;
+        }
+    }
     if (key == VK_TAB && !Ctrl() && !Alt() && window->chromeHeight && IsChild(top, message.hwnd) &&
         GetParent(message.hwnd) == top) {
         std::vector<HWND> controls;
