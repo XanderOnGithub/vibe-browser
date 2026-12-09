@@ -1,0 +1,24 @@
+name: Windows release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake --preset windows-x64
+      - run: cmake --build --preset windows-x64
+      - run: ctest --preset windows-x64
+      - name: Package
+        shell: pwsh
+        run: ./scripts/package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vibe-Browser-Windows-x64
+          path: dist/*
+          if-no-files-found: error
