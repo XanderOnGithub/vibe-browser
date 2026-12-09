@@ -35,7 +35,9 @@ The app uses the pinned WebView2 SDK and a static loader. The ARM64 preset build
 | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Zoom |
 | F11 / F12 | Fullscreen or developer tools |
 
-In Quick Search, Up and Down select a result, Enter activates it, Ctrl+Enter opens a navigation in a new tab, and Escape dismisses the popup.
+In Quick Search, Up and Down select a result, Enter activates it, Ctrl+Enter opens a navigation in a new tab, and Escape dismisses the popup. The address bar also suggests open tabs and recent history as you type. Use the same arrow keys to choose a suggestion, or press Enter to submit the typed address directly.
+
+Use **Move tab to new window** in a tab’s context menu to take its live page and back history with you. After WebView2 exits unexpectedly, Vibe Browser tries to restore each window’s active tab.
 
 ## Implementation and scope
 

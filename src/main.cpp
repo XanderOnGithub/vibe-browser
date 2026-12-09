@@ -254,7 +254,7 @@ public:
     UINT dpi{96};
     bool dark{}, contrast{}, editing{}, filling{}, closing{}, browserFull{}, websiteFull{};
     bool popupFilling{}, glass{};
-    int hoverRow{-1}, chosenAddress{-1}, paletteOffset{};
+    int hoverRow{-1}, chosenAddress{-1}, paletteOffset{}, paletteTop{}, paletteMinY{};
     ULONGLONG paletteShown{};
     bool movingPalette{};
     bool PaletteFancy() const { return mode == PaletteMode::Search || mode == PaletteMode::Address; }
@@ -1454,10 +1454,13 @@ void Window::BuildRows() {
         static_cast<int>(work.left), static_cast<int>(work.right) - width);
     const int desiredY = anchored ? anchor.bottom + Scale(9) :
         owner.top + (owner.bottom - owner.top) / 4 - Scale(24) - paletteOffset;
-    const int y = std::clamp(desiredY, static_cast<int>(work.top), static_cast<int>(work.bottom) - height);
+    paletteMinY = work.top;
+    paletteTop = std::clamp(desiredY + (anchored ? 0 : paletteOffset), paletteMinY,
+        static_cast<int>(work.bottom) - height);
+    const int y = std::max(paletteMinY, paletteTop - paletteOffset);
     SetWindowPos(palette, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
-    if (!anchored) SetWindowPos(query, nullptr, Scale(16), Scale(fancy ? 18 : 9), width - Scale(34),
-        Scale(fancy ? 30 : 25), SWP_NOZORDER | SWP_NOACTIVATE);
+    if (!anchored) SetWindowPos(query, nullptr, Scale(fancy ? 37 : 16), Scale(fancy ? 23 : 9),
+        width - Scale(fancy ? 58 : 34), Scale(fancy ? 21 : 25), SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(results, nullptr, Scale(6), Scale(anchored ? 4 : fancy ? 59 : 37),
         width - Scale(14), std::max(0, std::min(line * lines, height - Scale(anchored ? 10 : fancy ? 65 : 40))),
         SWP_NOZORDER | SWP_NOACTIVATE | (lines ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
@@ -2316,6 +2319,24 @@ LRESULT CALLBACK Window::PopupProcedure(HWND handle, UINT message, WPARAM wparam
         GetClientRect(handle, &rect);
         auto dc = reinterpret_cast<HDC>(wparam);
         FillRect(dc, &rect, window->glass ? static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)) : window->background);
+        if (window->mode == PaletteMode::Search) {
+            const auto inputColor = window->contrast ? GetSysColor(COLOR_WINDOW) :
+                window->dark ? RGB(40, 40, 40) : RGB(255, 255, 255);
+            const auto outline = window->contrast ? GetSysColor(COLOR_WINDOWTEXT) :
+                window->dark ? RGB(82, 91, 107) : RGB(195, 204, 217);
+            SetDCBrushColor(dc, inputColor);
+            SetDCPenColor(dc, outline);
+            const auto brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+            const auto pen = SelectObject(dc, GetStockObject(DC_PEN));
+            RoundRect(dc, window->Scale(12), window->Scale(11), rect.right - window->Scale(12),
+                window->Scale(52), window->Scale(12), window->Scale(12));
+            SelectObject(dc, GetStockObject(NULL_BRUSH));
+            Ellipse(dc, window->Scale(24), window->Scale(25), window->Scale(34), window->Scale(35));
+            MoveToEx(dc, window->Scale(32), window->Scale(33), nullptr);
+            LineTo(dc, window->Scale(37), window->Scale(38));
+            SelectObject(dc, pen);
+            SelectObject(dc, brush);
+        }
         if (window->mode == PaletteMode::Search && !window->rows.empty()) {
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, window->contrast ? GetSysColor(COLOR_WINDOWTEXT) :
@@ -2353,7 +2374,7 @@ LRESULT CALLBACK Window::PopupProcedure(HWND handle, UINT message, WPARAM wparam
             if (offset != window->paletteOffset) {
                 RECT bounds{};
                 GetWindowRect(handle, &bounds);
-                SetWindowPos(handle, nullptr, bounds.left, bounds.top + window->paletteOffset - offset,
+                SetWindowPos(handle, nullptr, bounds.left, std::max(window->paletteMinY, window->paletteTop - offset),
                     0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
                 window->paletteOffset = offset;
             }

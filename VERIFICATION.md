@@ -1,17 +1,23 @@
-# Verification
+# Vibe Browser 0.2.0
 
-The Windows Server 2022 release workflow configures the x64 MSVC preset, runs the address resolver unit tests, and starts the compiled browser against a loopback HTTP fixture. The smoke test checks rendering via page titles, external URL forwarding to a second tab, switching back through native Quick Search, and clean process shutdown. Packaging builds the standalone executable, portable-style ZIP, and per-user installer. The installer smoke test checks installation and removal.
+Quick Search remains available through Ctrl+K inside Vibe Browser. It has native two-line suggestions with action indicators, keyboard and pointer selection, and a subtle opening animation. Windows accessibility settings control motion. The popup requests the Windows 11 acrylic system backdrop when transparency and composition are available and uses a solid surface otherwise.
 
-The workflow logs report the executable and package sizes, observed native-window and first-page startup times, and shell and process-tree working sets for the local page. The timings are a single sample with 200 ms polling on a hosted CI runner. The sum of process working sets can count shared pages more than once.
+The address bar shows up to six local suggestions while typing. Up and Down choose a suggestion, Enter submits the chosen row or the typed address, and Escape dismisses the dropdown. Local matching uses open tabs and recent history. Google receives search text when a search is submitted.
+
+Moving a tab transfers its live WebView2 controller between native windows, retaining the current document and back history. After a WebView2 browser-process exit, the app rebuilds the environment and restores each window’s active tab. Background tabs are loaded when selected. Automatic recovery is limited to one attempt per minute, with manual Retry available after a subsequent failure.
+
+## Windows verification
+
+GitHub Actions runs the x64 MSVC build, URL resolver tests, and a native Windows Server 2022 smoke test against controlled loopback pages. The smoke test exercises navigation, URL forwarding, Quick Search, address suggestions, tab moves with back history, a WebView2 process exit, a download, and clean shutdown. It also installs and removes the per-user package. The workflow publishes the executable, installer, ZIP, and SHA-256 checksums.
+
+The first-launch trace reports the native shell, WebView2 environment request and completion, controller creation, and first completed page. A separate benchmark starts three new Vibe Browser processes against the existing profile and reports the median. These are hosted runner timings over loopback. The first WebView2 controller was the largest first-launch cost in the measured run. Runtime version lookup now uses the initialized environment and the favicon decoder initializes on demand.
 
 ## Known limitations
 
-- Browser-local Quick Search is included. There is no system-wide activation, tray process, or startup registration.
-- A detached tab reopens its URL in a new window. Its live page state and navigation stack are not moved.
-- Tab text includes loading and audio markers. Address-bar suggestions are not implemented. Quick Search provides local suggestions.
-- Permission prompts are per request. Persistent permission controls and per-category data clearing are not implemented.
-- The settings menu exposes the common settings. Configurable sleep thresholds, history retention and download directory are represented in local settings, without dedicated settings controls.
-- WebView2 print, find and save-page availability depends on the installed runtime. Authentication, media and external-protocol compatibility have not been established.
-- A page can be reloaded after a renderer failure. Full browser-process recovery and diagnostic log rotation are not implemented.
-- Unit coverage currently focuses on address resolution. The full integration, visual, accessibility, stress and public website matrices are pending.
-- Repeated cold and warm runs, percentile latency, CPU and GPU use, long idle, and realistic multi-tab profiling remain unmeasured.
+- The Windows Server runner exercises the solid palette fallback. Windows 11 acrylic, system animation settings, high contrast, Narrator, and per-monitor DPI still need interactive verification.
+- The smoke fixtures cover local pages and a download. Real-site authentication popups, fullscreen video, accessibility and longer stress runs remain unverified.
+- Browser-process recovery reloads page URLs. Live page state is lost when the engine exits, and renderer failures retain a manual reload action.
+- Permission prompts are per request. Persistent permission controls and per-category data clearing remain unavailable.
+- The settings menu exposes the common settings. The configurable sleep threshold, history retention and download directory are represented in local settings.
+- Print, find and save-page availability depends on the installed WebView2 runtime. External URL launches accept HTTP and HTTPS.
+- Diagnostic log rotation, extended CPU and GPU profiling, long idle, and multi-tab memory measurements remain pending.

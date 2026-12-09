@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class BrowserTest {
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect { public int left, top, right, bottom; }
@@ -15,6 +16,8 @@ public static class BrowserTest {
     public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, IntPtr title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, string text);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern IntPtr ReadListItem(IntPtr window, uint message, IntPtr index, StringBuilder text);
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     public static extern IntPtr SendCommand(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")]
@@ -171,14 +174,26 @@ try {
     Wait-For 'the downloaded fixture bytes' {
         (Test-Path $downloadFile) -and (Get-Content $downloadFile -Raw) -eq "Vibe Browser smoke fixture"
     } | Out-Null
-    Remove-Item $downloadFile
+    [BrowserTest]::SendCommand($window, 0x0111, [IntPtr]113, [IntPtr]::Zero) | Out-Null
+    $downloadsPopup = Wait-For 'native Downloads popup' {
+        $found = [BrowserTest]::FindWindow('VibeBrowser.Palette', 'Downloads')
+        if ($found -ne [IntPtr]::Zero) { $found }
+    }
+    $downloadList = [BrowserTest]::FindWindowEx($downloadsPopup, [IntPtr]::Zero, 'ListBox', [IntPtr]::Zero)
+    Wait-For 'the runtime reporting the download complete' {
+        $name = [Text.StringBuilder]::new(1024)
+        [BrowserTest]::ReadListItem($downloadList, 0x0189, [IntPtr]::Zero, $name) | Out-Null
+        $name.ToString() -like "vibe-smoke-$port.txt*Complete"
+    } | Out-Null
+    [BrowserTest]::SendCommand($downloadsPopup, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     Write-Host 'Native WebView2 download passed.'
 
     Wait-For 'startup stage trace' { Test-Path $trace } | Out-Null
     Get-Content $trace | ForEach-Object { Write-Host "First launch: $_ ms" }
     [BrowserTest]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     if (!$app.WaitForExit(10000) -or $app.ExitCode -ne 0) { throw 'Browser did not exit cleanly' }
-    Write-Host 'Browser launch, two local navigations, URL forwarding, Quick Search, address suggestions, tab move and clean exit passed.'
+    if (Test-Path $downloadFile) { Remove-Item $downloadFile }
+    Write-Host 'Browser launch, local navigation, URL forwarding, Quick Search, address suggestions, tab move and clean exit passed.'
 } finally {
     $env:VIBE_STARTUP_TRACE = $priorTrace
     if ($app -and !$app.HasExited) { Stop-Process -Id $app.Id -Force }
