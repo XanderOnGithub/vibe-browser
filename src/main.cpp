@@ -321,7 +321,7 @@ public:
     LRESULT HitTest(LPARAM);
     void DrawConnectionStatus(const DRAWITEMSTRUCT&);
     void DrawChromeIcon(HDC, const RECT&, UINT, COLORREF);
-    void DrawGlyph(HDC, RECT, wchar_t, wchar_t, COLORREF, bool small = false);
+    void DrawGlyph(HDC, RECT, wchar_t, wchar_t, COLORREF, bool compact = false);
     void DrawOverflowItem(const DRAWITEMSTRUCT&);
     int Scale(int dip) const { return MulDiv(dip, static_cast<int>(dpi), 96); }
     Tab* Current() const { return active < tabs.size() ? tabs[active].get() : nullptr; }
@@ -2235,8 +2235,8 @@ void Window::DrawConnectionStatus(const DRAWITEMSTRUCT& item) {
     DrawTextW(item.hDC, label, -1, &bounds, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 }
 
-void Window::DrawGlyph(HDC dc, RECT bounds, wchar_t glyph, wchar_t fallback, COLORREF color, bool small) {
-    auto icons = small ? smallIcons : toolbarIcons;
+void Window::DrawGlyph(HDC dc, RECT bounds, wchar_t glyph, wchar_t fallback, COLORREF color, bool compact) {
+    auto icons = compact ? smallIcons : toolbarIcons;
     auto chosen = icons ? icons : font;
     auto previous = chosen ? SelectObject(dc, chosen) : nullptr;
     const auto textColor = SetTextColor(dc, color);
@@ -2278,8 +2278,8 @@ int Window::CaptionStart(int clientWidth) const {
     POINT origin{};
     if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CAPTION_BUTTON_BOUNDS, &buttons, sizeof(buttons))) &&
         buttons.right > buttons.left && GetWindowRect(hwnd, &window) && ClientToScreen(hwnd, &origin)) {
-        const int left = window.left + buttons.left - origin.x;
-        if (left > 0 && left < clientWidth) return left;
+        const int buttonStart = window.left + buttons.left - origin.x;
+        if (buttonStart > 0 && buttonStart < clientWidth) return buttonStart;
     }
     return std::max(0, clientWidth - Scale(145));
 }
