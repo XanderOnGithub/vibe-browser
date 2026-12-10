@@ -360,7 +360,7 @@ public:
     void BuildRows();
     void Accept(bool fresh = false);
     void FindInPage(const std::wstring&);
-    void Permissions(ICoreWebView2PermissionRequestedEventArgs*);
+    void Permissions(Tab&, ICoreWebView2PermissionRequestedEventArgs*);
     bool Defer(std::function<void()> action);
     void NewWebWindow(ICoreWebView2NewWindowRequestedEventArgs*);
     void StartDownload(ICoreWebView2DownloadStartingEventArgs*);
@@ -1020,7 +1020,7 @@ void Window::Attach(Tab& tab) {
             self->Full(false, full != FALSE);
         });
     tab.web->TAB_EVENT(add_PermissionRequested, ICoreWebView2PermissionRequestedEventHandler,
-        ICoreWebView2, ICoreWebView2PermissionRequestedEventArgs, self->Permissions(args));
+        ICoreWebView2, ICoreWebView2PermissionRequestedEventArgs, self->Permissions(*current, args));
     ComPtr<ICoreWebView2_4> download;
     if (SUCCEEDED(tab.web.As(&download))) {
         download->TAB_EVENT(add_DownloadStarting, ICoreWebView2DownloadStartingEventHandler,
@@ -1299,7 +1299,13 @@ bool Window::Defer(std::function<void()> action) {
     return false;
 }
 
-void Window::Permissions(ICoreWebView2PermissionRequestedEventArgs* args) {
+static std::wstring WebOrigin(std::wstring_view address) {
+    const auto canonical = WebAddress(address);
+    if (canonical.empty()) return {};
+    return canonical.substr(0, canonical.find_first_of(L"/?#", canonical.find(L"://") + 3));
+}
+
+void Window::Permissions(Tab& tab, ICoreWebView2PermissionRequestedEventArgs* args) {
     ComPtr<ICoreWebView2PermissionRequestedEventArgs3> supported;
     if (FAILED(args->QueryInterface(IID_PPV_ARGS(&supported)))) {
         args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
@@ -1319,9 +1325,9 @@ void Window::Permissions(ICoreWebView2PermissionRequestedEventArgs* args) {
     }
     wchar_t* raw = nullptr;
     args->get_Uri(&raw);
-    const auto canonical = WebAddress(ComString(raw));
-    auto origin = canonical.substr(0, canonical.find_first_of(L"/?#", canonical.find(L"://") + 3));
-    if (origin.empty() || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+    const auto origin = WebOrigin(ComString(raw));
+    if (origin.empty() || &tab != Current() || origin != WebOrigin(tab.url) ||
+        !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
         args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
         return;
     }
@@ -1333,10 +1339,16 @@ void Window::Permissions(ICoreWebView2PermissionRequestedEventArgs* args) {
     args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
     auto title = L"Allow " + origin + L" to use " + feature + L" for this request?";
     ComPtr<ICoreWebView2PermissionRequestedEventArgs> request = args;
-    if (!Defer([this, deferral, request, title] {
-        if (!closing && IsWindowVisible(hwnd) && !IsIconic(hwnd) &&
-            MessageBoxW(hwnd, title.c_str(), BROWSER_NAME,
-                MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES && !closing)
+    const auto id = tab.id;
+    const auto generation = tab.generation;
+    if (!Defer([this, deferral, request, title, id, generation, origin] {
+        auto stillCurrent = [&] {
+            auto current = Current();
+            return !closing && current && current->id == id && current->generation == generation &&
+                WebOrigin(current->url) == origin && IsWindowVisible(hwnd) && !IsIconic(hwnd);
+        };
+        if (stillCurrent() && MessageBoxW(hwnd, title.c_str(), BROWSER_NAME,
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES && stillCurrent())
             request->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
         deferral->Complete();
     })) deferral->Complete();
@@ -1674,7 +1686,6 @@ void Window::Accept(bool fresh) {
         COREWEBVIEW2_DOWNLOAD_STATE state{};
         download->get_State(&state);
         if (state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED) {
-            AppendMenuW(menu, MF_STRING, 1, L"Open file");
             AppendMenuW(menu, MF_STRING, 2, L"Show in folder");
         } else if (state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS) {
             AppendMenuW(menu, MF_STRING, 3, L"Cancel");
@@ -1685,16 +1696,14 @@ void Window::Accept(bool fresh) {
         menuActive = false;
         DestroyMenu(menu);
         if (choice == 3) download->Cancel();
-        if (choice == 1 || choice == 2) {
+        if (choice == 2) {
             wchar_t* raw = nullptr;
-            download->get_ResultFilePath(&raw);
-            auto path = ComString(raw);
-            if (choice == 1 && MessageBoxW(hwnd, (L"Open this downloaded file?\n\n" + path).c_str(),
-                BROWSER_NAME, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
-                ShellExecuteW(hwnd, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            if (choice == 2) {
+            if (SUCCEEDED(download->get_ResultFilePath(&raw))) {
+                const auto path = fs::path(ComString(raw));
+                std::error_code error;
                 PIDLIST_ABSOLUTE entry{};
-                if (SUCCEEDED(SHParseDisplayName(path.c_str(), nullptr, &entry, 0, nullptr))) {
+                if (path.is_absolute() && fs::is_regular_file(path, error) &&
+                    SUCCEEDED(SHParseDisplayName(path.c_str(), nullptr, &entry, 0, nullptr))) {
                     SHOpenFolderAndSelectItems(entry, 0, nullptr, 0);
                     CoTaskMemFree(entry);
                 }
@@ -2108,7 +2117,7 @@ void Window::Command(int action) {
     case ClearData: Clear(); break;
     case DefaultApps: ShellExecuteW(hwnd, L"open", L"ms-settings:defaultapps", nullptr, nullptr, SW_SHOWNORMAL); break;
     case About:
-        MessageBoxW(hwnd, (std::wstring(BROWSER_NAME) + L" 0.4.0\nWebView2 Runtime " +
+        MessageBoxW(hwnd, (std::wstring(BROWSER_NAME) + L" 0.4.1\nWebView2 Runtime " +
             (app.runtimeVersion.empty() ? L"unavailable" : app.runtimeVersion)).c_str(),
             BROWSER_NAME, MB_OK | MB_ICONINFORMATION);
         break;

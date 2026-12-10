@@ -12,14 +12,14 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - run: cmake --preset windows-x64
       - run: cmake --build --preset windows-x64
       - run: ctest --preset windows-x64
       - name: Test native browser
         shell: pwsh
         run: ./scripts/smoke.ps1 -PaletteCapture (Join-Path $PWD "build/palette.png")
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         if: always()
         with:
           name: Veylune-CI-captures
@@ -34,6 +34,9 @@ jobs:
       - name: Package
         shell: pwsh
         run: ./scripts/package.ps1
+      - name: Scan exact release files
+        shell: pwsh
+        run: ./scripts/verify-release.ps1
       - name: Test installer
         shell: pwsh
         run: |
@@ -43,7 +46,7 @@ jobs:
           if (!(Test-Path "$install/VibeBrowser.exe")) { throw 'Installed executable is missing' }
           $uninstall = Start-Process "$install/unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
           if ($uninstall.ExitCode -or (Test-Path "$install/VibeBrowser.exe")) { throw 'Uninstall failed' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: Veylune-Windows-x64
           path: dist/*

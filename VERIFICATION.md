@@ -1,4 +1,4 @@
-# Veylune 0.4.0
+# Veylune 0.4.1
 
 Quick Search remains available through Ctrl+K inside Veylune. It has native two-line suggestions with action indicators, keyboard and pointer selection, and a subtle opening animation. Windows accessibility settings control motion. The popup requests the Windows 11 acrylic system backdrop in dark mode when transparency and composition are available. Light mode and high contrast use solid surfaces.
 
@@ -9,6 +9,12 @@ Moving a tab transfers its live WebView2 controller between native windows, reta
 The toolbar uses a centered address field capped at 640 DIP. On narrower windows it shifts enough to keep the navigation buttons and connection status visible. Back, Forward, Reload, and the menu have 40 DIP targets and larger drawn icons. The update retains the existing installer identity and local profile.
 
 Tabs occupy the title bar alongside Fluent caption buttons for the Windows minimize, maximize, and close commands. Alt+Tab and taskbar previews use the page title. The toolbar, Quick Search, and overflow menu use Segoe Fluent Icons with a Windows font fallback. The overflow remains a native keyboard-operated popup.
+
+## 0.4.1 hardening
+
+Windows builds explicitly enable DEP and ASLR compatibility, plus Control Flow Guard. The x64 build also requests CET compatibility. The release job checks the packaged executable flags, verifies asset hashes and requires a completed Defender on-demand scan before publishing. Hosted scans depend on the runner's Defender settings and do not reproduce every Windows download-time or cloud verdict.
+
+The Downloads list reveals completed files in Explorer. Permission requests are tied to the active tab and its current web origin, including after confirmation. The release is unsigned. The previous Microsoft Defender detection has no confirmed cause or vendor verdict.
 
 ## Windows verification
 
