@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   scan:
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 7
     steps:
       - name: Inspect Defender and scan the published executable without running it
@@ -20,6 +20,15 @@ jobs:
             throw 'Defender antivirus is unavailable or passive on this runner.'
           }
 
+          if (!$before.RealTimeProtectionEnabled) {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $false
+            } catch {
+              Write-Warning 'The runner did not allow enabling real-time protection.'
+            }
+          }
+          Get-MpComputerStatus | Format-List RealTimeProtectionEnabled,IoavProtectionEnabled,AntivirusSignatureVersion
+          Get-MpPreference | Format-List MAPSReporting,SubmitSamplesConsent,DisableBlockAtFirstSeen
           $url = 'https://github.com/XanderOnGithub/vibe-browser/releases/download/v0.4.0/Veylune.exe'
           $path = Join-Path $env:RUNNER_TEMP 'Veylune.exe'
           try {
@@ -31,7 +40,21 @@ jobs:
               throw 'Downloaded file did not match the published build.'
             }
             Set-Content -LiteralPath $path -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=$url"
+            $scanStarted = Get-Date
             Start-MpScan -ScanType CustomScan -ScanPath $path
+            $scanEvent = $null
+            $deadline = (Get-Date).AddSeconds(40)
+            do {
+              $scanEvent = Get-WinEvent -FilterHashtable @{
+                LogName = 'Microsoft-Windows-Windows Defender/Operational'
+                Id = 1001,1002,1005
+                StartTime = $scanStarted
+              } -MaxEvents 1 -ErrorAction SilentlyContinue
+              if (!$scanEvent) { Start-Sleep -Seconds 1 }
+            } while (!$scanEvent -and (Get-Date) -lt $deadline)
+            if ($scanEvent) {
+              $scanEvent | Format-List TimeCreated,Id,Message
+            } else { Write-Warning 'No scan completion event was visible.' }
             Write-Host "File present after scan: $(Test-Path -LiteralPath $path)"
           } finally {
             $events = Get-WinEvent -FilterHashtable @{
