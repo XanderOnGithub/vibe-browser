@@ -1,4 +1,4 @@
-# Veylune 0.4.1
+# Veylune 0.4.2
 
 Quick Search remains available through Ctrl+K inside Veylune. It has native two-line suggestions with action indicators, keyboard and pointer selection, and a subtle opening animation. Windows accessibility settings control motion. The popup requests the Windows 11 acrylic system backdrop in dark mode when transparency and composition are available. Light mode and high contrast use solid surfaces.
 
@@ -6,9 +6,13 @@ The address bar shows up to six local suggestions while typing. Up and Down choo
 
 Moving a tab transfers its live WebView2 controller between native windows, retaining the current document and back history. After a WebView2 browser-process exit, the app rebuilds the environment and restores each window’s active tab. Background tabs are loaded when selected. Automatic recovery is limited to one attempt per minute, with manual Retry available after a subsequent failure.
 
-The toolbar uses a centered address field capped at 640 DIP. On narrower windows it shifts enough to keep the navigation buttons and connection status visible. Back, Forward, Reload, and the menu have 40 DIP targets and larger drawn icons. The update retains the existing installer identity and local profile.
+The toolbar uses a centered address field capped at 640 DIP. On narrower windows it shifts enough to keep the navigation buttons and connection status visible. Back, Forward, Reload, and the menu have 42-by-40 DIP targets with 17 DIP icons. The update retains the existing installer identity and local profile.
 
 Tabs occupy the title bar alongside Fluent caption buttons for the Windows minimize, maximize, and close commands. Alt+Tab and taskbar previews use the page title. The toolbar, Quick Search, and overflow menu use Segoe Fluent Icons with a Windows font fallback. The overflow remains a native keyboard-operated popup.
+
+## 0.4.2 chrome polish
+
+Smaller Fluent glyphs sit inside roomier targets. The toolbar and tab strip gain 2 DIP of height each. New Tab and the menu have soft surfaces, the plus is spaced from the last tab, and the address field stays centered with its 640 DIP cap.
 
 ## 0.4.1 hardening
 

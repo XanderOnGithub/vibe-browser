@@ -42,7 +42,7 @@ constexpr UINT DeferredMessage = WM_APP + 7;
 constexpr UINT RecoverMessage = WM_APP + 8;
 constexpr UINT_PTR SaveTimer = 1;
 constexpr UINT_PTR SleepTimer = 2;
-constexpr int Strip = 38, Toolbar = 46;
+constexpr int Strip = 40, Toolbar = 48;
 constexpr int MaxTabs = 150;
 constexpr DWORD InstanceMagic = 0x56494245;
 
@@ -69,7 +69,7 @@ namespace Glyph {
     constexpr wchar_t Close = L'\uE8BB', Info = L'\uE946';
 }
 
-enum class IconSize { Toolbar, Compact, TabClose };
+enum class IconSize { Toolbar, Compact, Caption, TabClose };
 
 struct OverflowItem {
     UINT command;
@@ -282,7 +282,7 @@ public:
     HWND hwnd{}, address{}, back{}, forward{}, reload{}, more{}, plus{}, left{}, right{};
     HWND status{}, identity{}, palette{}, query{}, results{}, previousFocus{};
     HWND minimize{}, maximize{}, closeWindow{};
-    HFONT font{}, toolbarIcons{}, smallIcons{}, tabCloseIcons{};
+    HFONT font{}, toolbarIcons{}, smallIcons{}, captionIcons{}, tabCloseIcons{};
     HBRUSH background{}, inputBrush{};
     ComPtr<ID2D1DCRenderTarget> target;
     ComPtr<ID2D1DCRenderTarget> badgeTarget;
@@ -672,10 +672,12 @@ void Window::Theme() {
 
     if (toolbarIcons) DeleteObject(toolbarIcons);
     if (smallIcons) DeleteObject(smallIcons);
+    if (captionIcons) DeleteObject(captionIcons);
     if (tabCloseIcons) DeleteObject(tabCloseIcons);
-    toolbarIcons = IconFont(hwnd, Scale(19));
+    toolbarIcons = IconFont(hwnd, Scale(17));
     smallIcons = IconFont(hwnd, Scale(15));
-    tabCloseIcons = IconFont(hwnd, Scale(11));
+    captionIcons = IconFont(hwnd, Scale(13));
+    tabCloseIcons = IconFont(hwnd, Scale(10));
 
     NONCLIENTMETRICSW metric{sizeof(metric)};
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metric), &metric, 0, dpi);
@@ -732,7 +734,8 @@ void Window::Layout(bool reveal) {
         if (child) SetWindowPos(child, nullptr, x, y, std::max(0, w), std::max(0, h),
             SWP_NOACTIVATE | SWP_NOZORDER | (show && visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     };
-    const int gap = Scale(5), button = Scale(32), row = Scale(28);
+    const int gap = Scale(6), scrollButton = Scale(30), row = Scale(30);
+    const int plusGap = Scale(4), plusWidth = Scale(34);
     const int captionWidth = Scale(46);
     const int captionY = IsZoomed(hwnd) ? 0 : TopResizeBorder();
     const int captionHeight = stripHeight - captionY;
@@ -740,13 +743,14 @@ void Window::Layout(bool reveal) {
     place(maximize, captionStart + captionWidth, captionY, captionWidth, captionHeight);
     place(closeWindow, captionStart + captionWidth * 2, captionY, captionWidth, captionHeight);
     if (maximize) SetWindowTextW(maximize, IsZoomed(hwnd) ? L"Restore window" : L"Maximize window");
-    const int stripY = stripHeight - row - Scale(4);
+    const int stripY = captionY + (captionHeight - row) / 2;
     const int tabWidth = std::max(0, captionStart - Scale(36));
-    const int usable = std::max(Scale(54), tabWidth - 3 * button - gap * 2);
+    const int tabSpace = std::max(0, tabWidth - 2 * gap - plusGap - plusWidth);
     const int minTab = Scale(52);
     const int count = static_cast<int>(tabs.size());
+    const bool overflow = count > std::max(1, tabSpace / minTab);
+    const int usable = overflow ? std::max(0, tabSpace - 2 * scrollButton) : tabSpace;
     const int visible = std::max(1, usable / minTab);
-    const bool overflow = count > visible;
     const auto slots = static_cast<size_t>(overflow ? visible : std::max(count, 1));
     if (!overflow) scroll = 0;
     else if (reveal) {
@@ -755,24 +759,24 @@ void Window::Layout(bool reveal) {
     }
     if (count > 0) scroll = std::min(scroll, tabs.size() - std::min(tabs.size(), slots));
     lastVisible = std::min(scroll + slots, tabs.size());
-    const int actualWidth = std::clamp((overflow ? usable : tabWidth - button - 2 * gap) /
-        std::max(1, static_cast<int>(lastVisible - scroll)), minTab, Scale(210));
+    const int actualWidth = std::clamp(usable / std::max(1, static_cast<int>(lastVisible - scroll)),
+        minTab, Scale(210));
     int x = gap;
-    place(left, x, stripY, button, row, overflow);
-    if (overflow) x += button;
+    place(left, x, stripY, scrollButton, row, overflow);
+    if (overflow) x += scrollButton;
     for (size_t i = 0; i < tabs.size(); ++i) {
         auto& tab = *tabs[i];
         const bool shown = i >= scroll && i < lastVisible;
-        const int closeWidth = Scale(24);
+        const int closeWidth = Scale(26);
         place(tab.button, x, stripY, actualWidth - closeWidth, row, shown);
         place(tab.close, x + actualWidth - closeWidth, stripY, closeWidth, row, shown);
         if (shown) x += actualWidth;
     }
-    place(right, x, stripY, button, row, overflow);
-    if (overflow) x += button;
-    place(plus, x, stripY, button, row);
-    const int navWidth = Scale(40), navGap = Scale(3), side = Scale(10);
-    const int navY = stripHeight + Scale(4), navHeight = Scale(38);
+    place(right, x, stripY, scrollButton, row, overflow);
+    if (overflow) x += scrollButton;
+    place(plus, x + plusGap, stripY, plusWidth, row);
+    const int navWidth = Scale(42), navGap = Scale(4), side = Scale(10);
+    const int navY = stripHeight + Scale(4), navHeight = Scale(40);
     place(back, side, navY, navWidth, navHeight);
     place(forward, side + navWidth + navGap, navY, navWidth, navHeight);
     place(reload, side + 2 * (navWidth + navGap), navY, navWidth, navHeight);
@@ -786,11 +790,12 @@ void Window::Layout(bool reveal) {
     const int fieldX = std::clamp((width - fieldWidth) / 2, leftEdge,
         std::max(leftEdge, rightEdge - fieldWidth));
     const int fieldY = stripHeight + Scale(5);
-    addressField = {fieldX, fieldY, fieldX + fieldWidth, fieldY + Scale(36)};
+    const int fieldHeight = Scale(38);
+    addressField = {fieldX, fieldY, fieldX + fieldWidth, fieldY + fieldHeight};
     const bool insecure = Current() && Current()->url.starts_with(L"http://");
     const int securityWidth = insecure ? Scale(73) : 0;
     const int textHeight = std::clamp(chromeTextHeight, Scale(16), Scale(30));
-    const int textY = fieldY + (Scale(36) - textHeight) / 2;
+    const int textY = fieldY + (fieldHeight - textHeight) / 2;
     place(identity, fieldX + Scale(12), textY, securityWidth, textHeight, insecure);
     place(address, fieldX + securityWidth + Scale(12), textY, fieldWidth - securityWidth - Scale(24), textHeight);
 
@@ -831,7 +836,7 @@ void Window::Paint() {
                 const auto field = D2D1::RoundedRect(D2D1::RectF(1, 1,
                     static_cast<float>(addressField.right - addressField.left + 1),
                     static_cast<float>(addressField.bottom - addressField.top + 1)),
-                    static_cast<float>(Scale(12)), static_cast<float>(Scale(12)));
+                    static_cast<float>(Scale(14)), static_cast<float>(Scale(14)));
                 target->BeginDraw();
                 target->Clear(D2D1::ColorF(dark ? 0x1E2127 : 0xF6F8FC));
                 target->FillRoundedRectangle(field, brush.Get());
@@ -2112,7 +2117,7 @@ void Window::Command(int action) {
     case ClearData: Clear(); break;
     case DefaultApps: ShellExecuteW(hwnd, L"open", L"ms-settings:defaultapps", nullptr, nullptr, SW_SHOWNORMAL); break;
     case About:
-        MessageBoxW(hwnd, (std::wstring(BROWSER_NAME) + L" 0.4.1\nWebView2 Runtime " +
+        MessageBoxW(hwnd, (std::wstring(BROWSER_NAME) + L" 0.4.2\nWebView2 Runtime " +
             (app.runtimeVersion.empty() ? L"unavailable" : app.runtimeVersion)).c_str(),
             BROWSER_NAME, MB_OK | MB_ICONINFORMATION);
         break;
@@ -2263,8 +2268,13 @@ void Window::DrawConnectionStatus(const DRAWITEMSTRUCT& item) {
 }
 
 void Window::DrawGlyph(HDC dc, RECT bounds, wchar_t glyph, wchar_t fallback, COLORREF color, IconSize size) {
-    auto icons = size == IconSize::TabClose ? tabCloseIcons :
-        size == IconSize::Compact ? smallIcons : toolbarIcons;
+    HFONT icons = toolbarIcons;
+    switch (size) {
+    case IconSize::Toolbar: break;
+    case IconSize::Compact: icons = smallIcons; break;
+    case IconSize::Caption: icons = captionIcons; break;
+    case IconSize::TabClose: icons = tabCloseIcons; break;
+    }
     auto chosen = icons ? icons : font;
     auto previous = chosen ? SelectObject(dc, chosen) : nullptr;
     const auto textColor = SetTextColor(dc, color);
@@ -2278,9 +2288,9 @@ void Window::DrawGlyph(HDC dc, RECT bounds, wchar_t glyph, wchar_t fallback, COL
 
 void Window::DrawChromeIcon(HDC dc, const RECT& bounds, UINT id, COLORREF color) {
     switch (id) {
-    case WindowMinimize: DrawGlyph(dc, bounds, Glyph::Minimize, L'−', color, IconSize::Compact); break;
-    case WindowMaximize: DrawGlyph(dc, bounds, IsZoomed(hwnd) ? Glyph::Restore : Glyph::Maximize, L'□', color, IconSize::Compact); break;
-    case WindowClose: DrawGlyph(dc, bounds, Glyph::Close, L'×', color, IconSize::Compact); break;
+    case WindowMinimize: DrawGlyph(dc, bounds, Glyph::Minimize, L'−', color, IconSize::Caption); break;
+    case WindowMaximize: DrawGlyph(dc, bounds, IsZoomed(hwnd) ? Glyph::Restore : Glyph::Maximize, L'□', color, IconSize::Caption); break;
+    case WindowClose: DrawGlyph(dc, bounds, Glyph::Close, L'×', color, IconSize::Caption); break;
     case Back: DrawGlyph(dc, bounds, Glyph::Back, L'←', color); break;
     case Forward: DrawGlyph(dc, bounds, Glyph::Forward, L'→', color); break;
     case Reload:
@@ -2288,7 +2298,7 @@ void Window::DrawChromeIcon(HDC dc, const RECT& bounds, UINT id, COLORREF color)
         else DrawGlyph(dc, bounds, Glyph::Refresh, L'↻', color);
         break;
     case More: DrawGlyph(dc, bounds, Glyph::More, L'⋯', color); break;
-    case NewTab: DrawGlyph(dc, bounds, Glyph::Add, L'+', color); break;
+    case NewTab: DrawGlyph(dc, bounds, Glyph::Add, L'+', color, IconSize::Compact); break;
     case ScrollLeft: DrawGlyph(dc, bounds, Glyph::Left, L'‹', color, IconSize::Compact); break;
     case ScrollRight: DrawGlyph(dc, bounds, Glyph::Right, L'›', color, IconSize::Compact); break;
     case TabCloseButton: DrawGlyph(dc, bounds, Glyph::Close, L'×', color, IconSize::TabClose); break;
@@ -2504,11 +2514,14 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         SetDCBrushColor(dc, base);
         FillRect(dc, &bounds, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         const bool closingHover = !contrast && item->CtlID == WindowClose && hover;
-        if (selected || press || (hover && !disabled)) {
+        const bool quietButtonSurface = !contrast && (item->CtlID == NewTab || item->CtlID == More);
+        if (selected || press || (hover && !disabled) || quietButtonSurface) {
             const auto surface = closingHover ? (press ? RGB(173, 23, 39) : RGB(195, 35, 50)) :
                 contrast ? GetSysColor(selected || press ? COLOR_HIGHLIGHT : COLOR_BTNFACE) :
-                dark ? (press ? RGB(63, 74, 91) : hover ? RGB(49, 57, 70) : RGB(39, 45, 55)) :
-                    (press ? RGB(219, 222, 246) : hover ? RGB(230, 233, 248) : RGB(255, 255, 255));
+                dark ? (press ? RGB(63, 74, 91) : hover ? RGB(49, 57, 70) :
+                    quietButtonSurface ? RGB(36, 42, 52) : RGB(39, 45, 55)) :
+                    (press ? RGB(219, 222, 246) : hover ? RGB(230, 233, 248) :
+                    quietButtonSurface ? RGB(233, 238, 247) : RGB(255, 255, 255));
             SetDCBrushColor(dc, surface);
             auto brush = SelectObject(dc, GetStockObject(DC_BRUSH));
             auto pen = SelectObject(dc, GetStockObject(NULL_PEN));
@@ -2517,8 +2530,11 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
                 RoundRect(dc, bounds.left - (item->CtlID == TabCloseButton ? Scale(9) : 0), bounds.top,
                     bounds.right + (item->CtlID == TabButton ? Scale(9) : 0), bounds.bottom, Scale(12), Scale(12));
             } else if (contrast) FillRect(dc, &bounds, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-            else RoundRect(dc, bounds.left + Scale(2), bounds.top + Scale(2), bounds.right - Scale(2),
-                bounds.bottom - Scale(2), Scale(13), Scale(13));
+            else {
+                const int inset = quietButtonSurface ? Scale(4) : Scale(2);
+                RoundRect(dc, bounds.left + inset, bounds.top + inset, bounds.right - inset,
+                    bounds.bottom - inset, Scale(14), Scale(14));
+            }
             SelectObject(dc, pen);
             SelectObject(dc, brush);
         }
@@ -2541,7 +2557,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
             label.clear();
             break;
         case TabButton:
-            bounds.left += Scale(7);
+            bounds.left += Scale(9);
             flags = (flags & ~DT_CENTER) | DT_LEFT;
             if (auto tab = Lookup(id)) {
                 label = tab->title;
@@ -2554,7 +2570,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
                             iconSize, iconSize, memory, 0, 0, 24, 24, {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
                         SelectObject(memory, bitmap);
                         DeleteDC(memory);
-                        bounds.left += iconSize + Scale(5);
+                        bounds.left += iconSize + Scale(6);
                     }
                 }
                 if ((tab->muted || tab->audio || tab->loading) && bounds.right - bounds.left >= Scale(16)) {
@@ -2696,6 +2712,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         if (font) DeleteObject(font);
         if (toolbarIcons) DeleteObject(toolbarIcons);
         if (smallIcons) DeleteObject(smallIcons);
+        if (captionIcons) DeleteObject(captionIcons);
         if (tabCloseIcons) DeleteObject(tabCloseIcons);
         if (background) DeleteObject(background);
         if (inputBrush) DeleteObject(inputBrush);
