@@ -47,6 +47,50 @@ jobs:
                   end = max(end, start + length)
               return sha256(data).hexdigest(), sections, len(data) - end
 
+          def metadata_ranges(data):
+              pe, = struct.unpack_from('<I', data, 0x3c)
+              count, = struct.unpack_from('<H', data, pe + 6)
+              optional_len, = struct.unpack_from('<H', data, pe + 20)
+              optional = pe + 24
+              directories = optional + (112 if data[optional:optional + 2] == b'\x0b\x02' else 96)
+              section_table = optional + optional_len
+              sections = [
+                  struct.unpack_from('<8sIIII', data, section_table + i * 40)
+                  for i in range(count)
+              ]
+
+              def offset_of(rva):
+                  for _, virtual_len, virtual_address, raw_len, raw_start in sections:
+                      if virtual_address <= rva < virtual_address + max(virtual_len, raw_len):
+                          return raw_start + rva - virtual_address
+                  raise ValueError(f'Unmapped RVA {rva:#x}')
+
+              ranges = [('COFF timestamp', pe + 8, pe + 12)]
+              debug_rva, debug_len = struct.unpack_from('<II', data, directories + 6 * 8)
+              if debug_rva and debug_len:
+                  start = offset_of(debug_rva)
+                  ranges.append(('PE debug directory', start, start + debug_len))
+                  for offset in range(start, start + debug_len, 28):
+                      _, _, _, _, debug_type, size, _, pointer = struct.unpack_from('<IIHHIIII', data, offset)
+                      if size and pointer:
+                          ranges.append((f'Type {debug_type} debug record', pointer, pointer + size))
+              return ranges
+
+          published_bytes = Path('published.exe').read_bytes()
+          rebuilt_bytes = Path('build/x64/Release/VibeBrowser.exe').read_bytes()
+          if len(published_bytes) == len(rebuilt_bytes):
+              ranges = metadata_ranges(published_bytes)
+              if ranges == metadata_ranges(rebuilt_bytes):
+                  differences = {i for i, (a, b) in enumerate(zip(published_bytes, rebuilt_bytes)) if a != b}
+                  for label, start, end in ranges:
+                      matches = differences.intersection(range(start, end))
+                      if matches:
+                          print(f'{label}: {len(matches)} differing bytes')
+                          differences -= matches
+                  print('Bytes differing outside identified metadata:', len(differences))
+                  if differences:
+                      print('First such offsets:', [hex(i) for i in sorted(differences)[:10]])
+
           release, original, original_overlay = inspect('published.exe')
           rebuild, rebuilt, rebuilt_overlay = inspect('build/x64/Release/VibeBrowser.exe')
           print('Published SHA-256:', release)
