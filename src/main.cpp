@@ -279,7 +279,7 @@ public:
     HWND status{}, identity{}, palette{}, query{}, results{}, previousFocus{};
     HFONT font{}, toolbarIcons{}, smallIcons{};
     HBRUSH background{}, inputBrush{};
-    ComPtr<ID2D1HwndRenderTarget> target;
+    ComPtr<ID2D1DCRenderTarget> target;
     ComPtr<ID2D1DCRenderTarget> badgeTarget;
     ComPtr<IDWriteTextFormat> badgeText;
     std::vector<std::unique_ptr<Tab>> tabs;
@@ -790,41 +790,38 @@ void Window::Layout(bool reveal) {
 void Window::Paint() {
     PAINTSTRUCT paint{};
     HDC dc = BeginPaint(hwnd, &paint);
-    RECT rect{};
-    GetClientRect(hwnd, &rect);
+    RECT client{};
+    GetClientRect(hwnd, &client);
     FillRect(dc, &paint.rcPaint, background ? background : GetSysColorBrush(COLOR_WINDOW));
-    if (app.drawing && chromeHeight && rect.right > 0 && rect.bottom > 0) {
-        if (!target) {
-            app.drawing->CreateHwndRenderTarget(D2D1::RenderTargetProperties(),
-                D2D1::HwndRenderTargetProperties(hwnd, D2D1::SizeU(rect.right, rect.bottom)), &target);
-            if (target) target->SetDpi(96, 96);
-        }
-        if (target) {
-            target->Resize(D2D1::SizeU(rect.right, rect.bottom));
-            const auto top = contrast ? D2D1::ColorF(static_cast<UINT32>(0)) :
-                D2D1::ColorF(static_cast<UINT32>(dark ? 0x191C22 : 0xEDF1F7));
-            const auto bar = D2D1::ColorF(static_cast<UINT32>(dark ? 0x1E2127 : 0xF6F8FC));
+    if (!contrast && chromeHeight > 0) {
+        const RECT strip{0, 0, client.right, stripHeight};
+        SetDCBrushColor(dc, dark ? RGB(25, 28, 34) : RGB(237, 241, 247));
+        FillRect(dc, &strip, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        const RECT divider{0, chromeHeight - 1, client.right, chromeHeight};
+        SetDCBrushColor(dc, dark ? RGB(63, 72, 88) : RGB(214, 222, 234));
+        FillRect(dc, &divider, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        if (app.drawing && addressField.right > addressField.left) {
+            if (!target) {
+                auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+                app.drawing->CreateDCRenderTarget(&properties, &target);
+            }
+            RECT fieldBounds = addressField;
+            InflateRect(&fieldBounds, 1, 1);
             ComPtr<ID2D1SolidColorBrush> brush;
-            if (!contrast && SUCCEEDED(target->CreateSolidColorBrush(top, &brush))) {
+            if (target && SUCCEEDED(target->BindDC(dc, &fieldBounds)) &&
+                SUCCEEDED(target->CreateSolidColorBrush(D2D1::ColorF(dark ? 0x282C35 : 0xFFFFFF), &brush))) {
+                const auto field = D2D1::RoundedRect(D2D1::RectF(1, 1,
+                    static_cast<float>(addressField.right - addressField.left + 1),
+                    static_cast<float>(addressField.bottom - addressField.top + 1)),
+                    static_cast<float>(Scale(12)), static_cast<float>(Scale(12)));
                 target->BeginDraw();
-                target->Clear(top);
-                brush->SetColor(bar);
-                target->FillRectangle(D2D1::RectF(0, static_cast<float>(stripHeight),
-                    static_cast<float>(rect.right), static_cast<float>(chromeHeight)), brush.Get());
-                brush->SetColor(D2D1::ColorF(static_cast<UINT32>(dark ? 0x282C35 : 0xFFFFFF)));
-                const auto field = D2D1::RoundedRect(D2D1::RectF(static_cast<float>(addressField.left),
-                    static_cast<float>(addressField.top), static_cast<float>(addressField.right),
-                    static_cast<float>(addressField.bottom)), static_cast<float>(Scale(12)), static_cast<float>(Scale(12)));
                 target->FillRoundedRectangle(field, brush.Get());
                 const bool focused = GetFocus() == address;
                 brush->SetColor(D2D1::ColorF(static_cast<UINT32>(focused ?
                     (dark ? 0xA7A8F1 : 0x6269AE) : (dark ? 0x3F4858 : 0xD6DEEA))));
                 target->DrawRoundedRectangle(field, brush.Get(), focused ? static_cast<float>(Scale(2)) : 1.0f);
-                brush->SetColor(D2D1::ColorF(static_cast<UINT32>(dark ? 0x343434 : 0xDEDEDE)));
-                const float line = static_cast<float>(chromeHeight) - 0.5f;
-                target->DrawLine(D2D1::Point2F(0, line), D2D1::Point2F(static_cast<float>(rect.right), line),
-                    brush.Get());
-                if (target->EndDraw() == D2DERR_RECREATE_TARGET) target.Reset();
+                if (FAILED(target->EndDraw())) target.Reset();
             }
         }
     }
@@ -2272,7 +2269,7 @@ int Window::TopResizeBorder() const {
 }
 
 void Window::ExtendCaption() {
-    const MARGINS margins{0, 0, (browserFull || websiteFull) ? 0 : Scale(Strip), 0};
+    const MARGINS margins{0, 0, (browserFull || websiteFull) ? 0 : 1, 0};
     DwmExtendFrameIntoClientArea(hwnd, &margins);
 }
 
