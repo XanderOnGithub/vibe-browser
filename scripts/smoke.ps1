@@ -15,6 +15,8 @@ public static class BrowserTest {
     public static extern int GetSystemMetrics(int metric);
     [DllImport("user32.dll")]
     public static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr window);
     [DllImport("dwmapi.dll")]
     public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect bounds, int size);
     [DllImport("user32.dll")]
@@ -167,10 +169,13 @@ try {
             $expected = @(8, 9, 20)[$index]
             if ($hit -ne $expected) { throw "Caption button $index expected hit $expected, got $hit" }
         }
-        [BrowserTest]::SendCommand($window, 0x0112, [IntPtr]0xf030, [IntPtr]::Zero) | Out-Null
-        if (![BrowserTest]::IsZoomed($window)) { throw 'Windows maximize did not take effect' }
+        [BrowserTest]::SendCommand($window, 0x0111, [IntPtr]301, [IntPtr]::Zero) | Out-Null
+        if (![BrowserTest]::IsZoomed($window)) { throw 'The maximize button did not maximize the window' }
+        [BrowserTest]::SendCommand($window, 0x0111, [IntPtr]301, [IntPtr]::Zero) | Out-Null
+        if ([BrowserTest]::IsZoomed($window)) { throw 'The restore button did not restore the window' }
+        [BrowserTest]::SendCommand($window, 0x0111, [IntPtr]300, [IntPtr]::Zero) | Out-Null
+        if (![BrowserTest]::IsIconic($window)) { throw 'The minimize button did not minimize the window' }
         [BrowserTest]::SendCommand($window, 0x0112, [IntPtr]0xf120, [IntPtr]::Zero) | Out-Null
-        if ([BrowserTest]::IsZoomed($window)) { throw 'Windows restore did not take effect' }
 
         [BrowserTest]::PostMessage($window, 0x0111, [IntPtr]104, [IntPtr]::Zero) | Out-Null
         try {
@@ -183,7 +188,7 @@ try {
         } finally {
             [BrowserTest]::SendCommand($window, 0x001f, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
         }
-        Write-Host 'Native caption controls, title bar dragging, maximize and restore, and the overflow popup passed.'
+        Write-Host 'Native caption controls, title bar dragging, minimize, maximize and restore, and the overflow popup passed.'
         Write-Host 'Centered address layout and narrow toolbar spacing passed.'
     }
     # Invoke the same WM_COMMAND as the Quick Search menu item.
@@ -273,7 +278,7 @@ try {
 
     Wait-For 'startup stage trace' { Test-Path $trace } | Out-Null
     Get-Content $trace | ForEach-Object { Write-Host "First launch: $_ ms" }
-    [BrowserTest]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    [BrowserTest]::PostMessage($window, 0x0111, [IntPtr]302, [IntPtr]::Zero) | Out-Null
     if (!$app.WaitForExit(10000) -or $app.ExitCode -ne 0) { throw 'Browser did not exit cleanly' }
     if (Test-Path $downloadFile) { Remove-Item $downloadFile }
     Write-Host 'Browser launch, local navigation, URL forwarding, Quick Search, address suggestions, tab move and clean exit passed.'

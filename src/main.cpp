@@ -2398,7 +2398,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         break;
     case WM_CREATE: {
         dpi = GetDpiForWindow(hwnd);
-            Theme();
+        Theme();
         back = Button(*this, L"Back", Back);
         forward = Button(*this, L"Forward", Forward);
         reload = Button(*this, L"Reload", Reload);
@@ -2428,7 +2428,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case WM_DPICHANGED: {
         dpi = HIWORD(wparam);
-            const RECT& placement = *reinterpret_cast<RECT*>(lparam);
+        const RECT& placement = *reinterpret_cast<RECT*>(lparam);
         SetWindowPos(hwnd, nullptr, placement.left, placement.top, placement.right - placement.left,
             placement.bottom - placement.top, SWP_NOACTIVATE | SWP_NOZORDER);
         Theme();
