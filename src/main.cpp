@@ -54,6 +54,7 @@ enum Id {
     ThemeSystem, ThemeLight, ThemeDark, RestoreSession, SleepTabs, SaveAs,
     ClearData, DefaultApps, CloseOther, CloseRight, Duplicate, Mute, Detach,
     ScrollLeft, ScrollRight, RefreshDownloadList, SelectNumber = 200,
+    WindowMinimize = 300, WindowMaximize, WindowClose,
     TabButton = 1000, TabCloseButton = 1200, PaletteInput = 1400, PaletteList
 };
 
@@ -64,6 +65,7 @@ namespace Glyph {
     constexpr wchar_t Volume = L'\uE767', Left = L'\uE76B', Right = L'\uE76C', Globe = L'\uE774';
     constexpr wchar_t NewWindow = L'\uE78B', Exit = L'\uE7E8', History = L'\uE81C';
     constexpr wchar_t Download = L'\uE896', Zoom = L'\uE8A3', Switch = L'\uE8AB';
+    constexpr wchar_t Minimize = L'\uE921', Maximize = L'\uE922', Restore = L'\uE923';
     constexpr wchar_t Close = L'\uE8BB', Info = L'\uE946';
 }
 
@@ -277,6 +279,7 @@ public:
     App& app;
     HWND hwnd{}, address{}, back{}, forward{}, reload{}, more{}, plus{}, left{}, right{};
     HWND status{}, identity{}, palette{}, query{}, results{}, previousFocus{};
+    HWND minimize{}, maximize{}, closeWindow{};
     HFONT font{}, toolbarIcons{}, smallIcons{};
     HBRUSH background{}, inputBrush{};
     ComPtr<ID2D1DCRenderTarget> target;
@@ -300,6 +303,7 @@ public:
     WINDOWPLACEMENT normalPlacement{sizeof(WINDOWPLACEMENT)};
     DWORD normalStyle{};
     int chromeHeight{}, captionStart{}, stripHeight{};
+    int captionHover{}, captionPressed{};
     RECT addressField{};
     int chromeTextHeight{};
     std::wstring findText;
@@ -315,10 +319,12 @@ public:
     void Theme();
     void Layout(bool reveal = true);
     void Paint();
-    void ExtendCaption();
     int TopResizeBorder() const;
     int CaptionStart(int clientWidth) const;
     LRESULT HitTest(LPARAM);
+    HWND CaptionControl(int hit) const;
+    void SetCaptionHover(int hit);
+    void CaptionCommand(int hit);
     void DrawConnectionStatus(const DRAWITEMSTRUCT&);
     void DrawChromeIcon(HDC, const RECT&, UINT, COLORREF);
     void DrawGlyph(HDC, RECT, wchar_t, wchar_t, COLORREF, bool compact = false);
@@ -723,6 +729,13 @@ void Window::Layout(bool reveal) {
             SWP_NOACTIVATE | SWP_NOZORDER | (show && visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     };
     const int gap = Scale(5), button = Scale(32), row = Scale(28);
+    const int captionWidth = Scale(46);
+    const int captionY = IsZoomed(hwnd) ? 0 : TopResizeBorder();
+    const int captionHeight = stripHeight - captionY;
+    place(minimize, captionStart, captionY, captionWidth, captionHeight);
+    place(maximize, captionStart + captionWidth, captionY, captionWidth, captionHeight);
+    place(closeWindow, captionStart + captionWidth * 2, captionY, captionWidth, captionHeight);
+    if (maximize) SetWindowTextW(maximize, IsZoomed(hwnd) ? L"Restore window" : L"Maximize window");
     const int stripY = stripHeight - row - Scale(4);
     const int tabWidth = std::max(0, captionStart - Scale(36));
     const int usable = std::max(Scale(54), tabWidth - 3 * button - gap * 2);
@@ -1997,6 +2010,9 @@ void Window::Command(int action) {
         return;
     }
     switch (action) {
+    case WindowMinimize: CaptionCommand(HTMINBUTTON); break;
+    case WindowMaximize: CaptionCommand(HTMAXBUTTON); break;
+    case WindowClose: CaptionCommand(HTCLOSE); break;
     case Back: if (web) web->GoBack(); break;
     case Forward: if (web) web->GoForward(); break;
     case Reload:
@@ -2117,7 +2133,6 @@ void Window::Full(bool browser, bool enabled) {
         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    ExtendCaption();
     Layout();
 }
 
@@ -2139,6 +2154,7 @@ LRESULT CALLBACK Window::ChromeControl(HWND child, UINT message, WPARAM wparam, 
     auto self = reinterpret_cast<Window*>(reference);
     const int control = GetDlgCtrlID(child);
     if (message == WM_NCDESTROY) RemoveWindowSubclass(child, ChromeControl, 1);
+    if (message == WM_NCHITTEST && control >= WindowMinimize && control <= WindowClose) return HTTRANSPARENT;
     if (message == WM_GETDLGCODE && (control == Address || control == PaletteInput || control == PaletteList))
         return DefSubclassProc(child, message, wparam, lparam) | DLGC_WANTALLKEYS;
     if (message == WM_KEYDOWN && wparam == VK_RETURN && control == Address && !Alt() && !Shift() && !Composing(child)) {
@@ -2253,6 +2269,9 @@ void Window::DrawGlyph(HDC dc, RECT bounds, wchar_t glyph, wchar_t fallback, COL
 
 void Window::DrawChromeIcon(HDC dc, const RECT& bounds, UINT id, COLORREF color) {
     switch (id) {
+    case WindowMinimize: DrawGlyph(dc, bounds, Glyph::Minimize, L'−', color, true); break;
+    case WindowMaximize: DrawGlyph(dc, bounds, IsZoomed(hwnd) ? Glyph::Restore : Glyph::Maximize, L'□', color, true); break;
+    case WindowClose: DrawGlyph(dc, bounds, Glyph::Close, L'×', color, true); break;
     case Back: DrawGlyph(dc, bounds, Glyph::Back, L'←', color); break;
     case Forward: DrawGlyph(dc, bounds, Glyph::Forward, L'→', color); break;
     case Reload:
@@ -2271,20 +2290,28 @@ int Window::TopResizeBorder() const {
     return GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
 }
 
-void Window::ExtendCaption() {
-    const MARGINS margins{0, 0, (browserFull || websiteFull) ? 0 : 1, 0};
-    DwmExtendFrameIntoClientArea(hwnd, &margins);
+int Window::CaptionStart(int clientWidth) const {
+    return std::max(0, clientWidth - Scale(46) * 3);
 }
 
-int Window::CaptionStart(int clientWidth) const {
-    RECT buttons{}, window{};
-    POINT origin{};
-    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CAPTION_BUTTON_BOUNDS, &buttons, sizeof(buttons))) &&
-        buttons.right > buttons.left && GetWindowRect(hwnd, &window) && ClientToScreen(hwnd, &origin)) {
-        const int buttonStart = window.left + buttons.left - origin.x;
-        if (buttonStart > 0 && buttonStart < clientWidth) return buttonStart;
-    }
-    return std::max(0, clientWidth - Scale(145));
+HWND Window::CaptionControl(int hit) const {
+    if (hit == HTMINBUTTON) return minimize;
+    if (hit == HTMAXBUTTON) return maximize;
+    if (hit == HTCLOSE) return closeWindow;
+    return nullptr;
+}
+
+void Window::SetCaptionHover(int hit) {
+    if (captionHover == hit) return;
+    if (auto previous = CaptionControl(captionHover)) InvalidateRect(previous, nullptr, FALSE);
+    captionHover = hit;
+    if (auto current = CaptionControl(captionHover)) InvalidateRect(current, nullptr, FALSE);
+}
+
+void Window::CaptionCommand(int hit) {
+    if (hit == HTMINBUTTON) SendMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+    if (hit == HTMAXBUTTON) SendMessageW(hwnd, WM_SYSCOMMAND, IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+    if (hit == HTCLOSE) SendMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
 }
 
 LRESULT Window::HitTest(LPARAM coordinates) {
@@ -2299,6 +2326,11 @@ LRESULT Window::HitTest(LPARAM coordinates) {
         if (point.x >= client.right - TopResizeBorder()) return HTTOPRIGHT;
         return HTTOP;
     }
+    if (point.y >= 0 && point.y < stripHeight && point.x >= captionStart) {
+        const int index = std::min(2, (static_cast<int>(point.x) - captionStart) / Scale(46));
+        constexpr int hitCodes[]{HTMINBUTTON, HTMAXBUTTON, HTCLOSE};
+        return hitCodes[index];
+    }
     if (point.y < stripHeight && point.x < captionStart) {
         const auto child = ChildWindowFromPointEx(hwnd, point, CWP_SKIPINVISIBLE);
         if (!child || child == hwnd) return HTCAPTION;
@@ -2307,10 +2339,6 @@ LRESULT Window::HitTest(LPARAM coordinates) {
 }
 
 LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
-    LRESULT dwm{};
-    if (!(browserFull || websiteFull) && (message == WM_NCHITTEST || message == WM_NCMOUSEMOVE ||
-        message == WM_NCMOUSELEAVE || message == WM_NCLBUTTONDOWN || message == WM_NCLBUTTONUP) &&
-        DwmDefWindowProc(hwnd, message, wparam, lparam, &dwm)) return dwm;
     switch (message) {
     case WM_NCCALCSIZE: {
         if (browserFull || websiteFull) break;
@@ -2327,11 +2355,50 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case WM_NCHITTEST: return HitTest(lparam);
-    case WM_DWMCOMPOSITIONCHANGED: ExtendCaption(); return 0;
+    case WM_NCMOUSEMOVE:
+        if (CaptionControl(static_cast<int>(wparam))) {
+            SetCaptionHover(static_cast<int>(wparam));
+            TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE | TME_NONCLIENT, hwnd};
+            TrackMouseEvent(&tracking);
+        } else SetCaptionHover(0);
+        break;
+    case WM_NCMOUSELEAVE: SetCaptionHover(0); break;
+    case WM_NCLBUTTONDBLCLK:
+    case WM_NCLBUTTONDOWN:
+        if (auto control = CaptionControl(static_cast<int>(wparam))) {
+            captionPressed = static_cast<int>(wparam);
+            SetCaptionHover(captionPressed);
+            InvalidateRect(control, nullptr, FALSE);
+            SetCapture(hwnd);
+            return 0;
+        }
+        break;
+    case WM_MOUSEMOVE:
+    case WM_LBUTTONUP:
+        if (captionPressed) {
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            ClientToScreen(hwnd, &point);
+            const auto hit = static_cast<int>(HitTest(MAKELPARAM(point.x, point.y)));
+            SetCaptionHover(hit);
+            if (message == WM_LBUTTONUP) {
+                const auto pressed = captionPressed;
+                ReleaseCapture();
+                if (hit == pressed) CaptionCommand(hit);
+            }
+            return 0;
+        }
+        break;
+    case WM_CAPTURECHANGED:
+    case WM_CANCELMODE:
+        if (auto control = CaptionControl(captionPressed)) {
+            captionPressed = 0;
+            InvalidateRect(control, nullptr, FALSE);
+            if (message == WM_CANCELMODE && GetCapture() == hwnd) ReleaseCapture();
+        }
+        break;
     case WM_CREATE: {
         dpi = GetDpiForWindow(hwnd);
-        ExtendCaption();
-        Theme();
+            Theme();
         back = Button(*this, L"Back", Back);
         forward = Button(*this, L"Forward", Forward);
         reload = Button(*this, L"Reload", Reload);
@@ -2345,6 +2412,9 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         left = Button(*this, L"Scroll tabs left", ScrollLeft);
         right = Button(*this, L"Scroll tabs right", ScrollRight);
         status = Button(*this, L"Reload page", StatusMessage);
+        minimize = Control(WC_BUTTONW, L"Minimize window", BS_OWNERDRAW, WindowMinimize);
+        maximize = Control(WC_BUTTONW, L"Maximize window", BS_OWNERDRAW, WindowMaximize);
+        closeWindow = Control(WC_BUTTONW, L"Close window", BS_OWNERDRAW, WindowClose);
         SetTimer(hwnd, SleepTimer, 30000, nullptr);
         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
@@ -2358,8 +2428,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case WM_DPICHANGED: {
         dpi = HIWORD(wparam);
-        ExtendCaption();
-        const RECT& placement = *reinterpret_cast<RECT*>(lparam);
+            const RECT& placement = *reinterpret_cast<RECT*>(lparam);
         SetWindowPos(hwnd, nullptr, placement.left, placement.top, placement.right - placement.left,
             placement.bottom - placement.top, SWP_NOACTIVATE | SWP_NOZORDER);
         Theme();
@@ -2410,8 +2479,9 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         const auto id = static_cast<UINT_PTR>(GetWindowLongPtrW(child, GWLP_USERDATA));
         const bool isTab = item->CtlID == TabButton || item->CtlID == TabCloseButton;
         const bool selected = isTab && Current() && id == Current()->id;
-        const bool hover = GetPropW(child, L"VibeHover") != nullptr;
-        const bool press = (item->itemState & ODS_SELECTED) != 0;
+        const bool hover = GetPropW(child, L"VibeHover") != nullptr || child == CaptionControl(captionHover);
+        const bool press = (item->itemState & ODS_SELECTED) != 0 ||
+            (child == CaptionControl(captionPressed) && hover);
         const bool disabled = (item->itemState & ODS_DISABLED) != 0;
         const bool navigation = item->CtlID == Back || item->CtlID == Forward ||
             item->CtlID == Reload || item->CtlID == More;
@@ -2424,8 +2494,10 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
             (navigation ? RGB(246, 248, 252) : RGB(237, 241, 247));
         SetDCBrushColor(dc, base);
         FillRect(dc, &bounds, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        const bool closingHover = !contrast && item->CtlID == WindowClose && hover;
         if (selected || press || (hover && !disabled)) {
-            const auto surface = contrast ? GetSysColor(selected || press ? COLOR_HIGHLIGHT : COLOR_BTNFACE) :
+            const auto surface = closingHover ? (press ? RGB(173, 23, 39) : RGB(195, 35, 50)) :
+                contrast ? GetSysColor(selected || press ? COLOR_HIGHLIGHT : COLOR_BTNFACE) :
                 dark ? (press ? RGB(63, 74, 91) : hover ? RGB(49, 57, 70) : RGB(39, 45, 55)) :
                     (press ? RGB(219, 222, 246) : hover ? RGB(230, 233, 248) : RGB(255, 255, 255));
             SetDCBrushColor(dc, surface);
@@ -2441,7 +2513,8 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
             SelectObject(dc, pen);
             SelectObject(dc, brush);
         }
-        const auto ink = contrast ? GetSysColor(selected || press ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT) :
+        const auto ink = closingHover ? RGB(255, 255, 255) :
+            contrast ? GetSysColor(selected || press ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT) :
             dark ? RGB(242, 242, 242) : RGB(32, 32, 32);
         const auto iconInk = disabled ? (contrast ? GetSysColor(COLOR_GRAYTEXT) :
             dark ? RGB(132, 145, 166) : RGB(121, 134, 154)) : ink;
@@ -2452,6 +2525,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         switch (item->CtlID) {
         case Back: case Forward: case Reload: case More: case NewTab:
         case ScrollLeft: case ScrollRight: case TabCloseButton:
+        case WindowMinimize: case WindowMaximize: case WindowClose:
             DrawChromeIcon(dc, bounds, item->CtlID, iconInk);
             label.clear();
             break;

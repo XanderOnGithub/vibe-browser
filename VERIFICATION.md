@@ -8,7 +8,7 @@ Moving a tab transfers its live WebView2 controller between native windows, reta
 
 The toolbar uses a centered address field capped at 640 DIP. On narrower windows it shifts enough to keep the navigation buttons and connection status visible. Back, Forward, Reload, and the menu have 40 DIP targets and larger drawn icons. The update retains the existing installer identity and local profile.
 
-Tabs occupy the title bar alongside Windows minimize, maximize, and close. Alt+Tab and taskbar previews use the page title. The toolbar, Quick Search, and overflow menu use Segoe Fluent Icons with a Windows font fallback. The overflow remains a native keyboard-operated popup.
+Tabs occupy the title bar alongside Fluent caption buttons for the Windows minimize, maximize, and close commands. Alt+Tab and taskbar previews use the page title. The toolbar, Quick Search, and overflow menu use Segoe Fluent Icons with a Windows font fallback. The overflow remains a native keyboard-operated popup.
 
 ## Windows verification
 

@@ -157,17 +157,13 @@ try {
         }
         try { Save-Capture (Get-Bounds $window -VisibleFrame) (Join-Path (Split-Path $PaletteCapture) 'toolbar.png') ([int](125 * $dpiScale)) }
         catch { Write-Warning "Toolbar capture unavailable: $_" }
-        $caption = [BrowserTest+Rect]::new()
-        $visible = Get-Bounds $window -VisibleFrame
-        if ([BrowserTest]::DwmGetWindowAttribute($window, 5, [ref]$caption, 16) -ne 0 -or $caption.right -le $caption.left) {
-            throw 'Windows caption button bounds were not available'
-        }
-        $drag = Get-Hit $window ($w.left + $caption.left - [int](18 * $dpiScale)) ($visible.top + [int](22 * $dpiScale))
+        $caption = Get-Bounds ([BrowserTest]::GetDlgItem($window, 300))
+        $captionY = [int](($caption.top + $caption.bottom) / 2)
+        $drag = Get-Hit $window ($caption.left - [int](18 * $dpiScale)) $captionY
         if ($drag -ne 2) { throw "Title bar drag region hit test returned $drag" }
-        $captionY = $w.top + [int](($caption.top + $caption.bottom) / 2)
-        $cell = ($caption.right - $caption.left) / 3
         foreach ($index in 0..2) {
-            $hit = Get-Hit $window ($w.left + $caption.left + [int](($index + 0.5) * $cell)) $captionY
+            $button = Get-Bounds ([BrowserTest]::GetDlgItem($window, 300 + $index))
+            $hit = Get-Hit $window ([int](($button.left + $button.right) / 2)) $captionY
             $expected = @(8, 9, 20)[$index]
             if ($hit -ne $expected) { throw "Caption button $index expected hit $expected, got $hit" }
         }
