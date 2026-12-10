@@ -2,7 +2,6 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
-#include <winhttp.h>
 #include <algorithm>
 #include <cwctype>
 
@@ -80,6 +79,15 @@ std::wstring WebAddress(std::wstring_view text) {
     }
     std::ranges::transform(ascii, ascii.begin(), towlower);
     return scheme + L"://" + ascii + std::wstring(port) + std::wstring(text.substr(suffix));
+}
+
+std::wstring WebOrigin(std::wstring_view address) {
+    const auto canonical = WebAddress(address);
+    if (canonical.empty()) return {};
+    auto origin = canonical.substr(0, canonical.find_first_of(L"/?#", canonical.find(L"://") + 3));
+    if (origin.starts_with(L"https://") && origin.ends_with(L":443")) origin.resize(origin.size() - 4);
+    if (origin.starts_with(L"http://") && origin.ends_with(L":80")) origin.resize(origin.size() - 3);
+    return origin;
 }
 
 std::wstring ResolveAddress(std::wstring_view input) {

@@ -9,3 +9,4 @@ inline constexpr wchar_t Home[] = L"https://www.google.com/";
 std::wstring GoogleQuery(std::wstring_view input);
 std::wstring ResolveAddress(std::wstring_view input);
 std::wstring WebAddress(std::wstring_view input);
+std::wstring WebOrigin(std::wstring_view input);

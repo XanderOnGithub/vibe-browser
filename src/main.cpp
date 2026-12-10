@@ -1299,12 +1299,6 @@ bool Window::Defer(std::function<void()> action) {
     return false;
 }
 
-static std::wstring WebOrigin(std::wstring_view address) {
-    const auto canonical = WebAddress(address);
-    if (canonical.empty()) return {};
-    return canonical.substr(0, canonical.find_first_of(L"/?#", canonical.find(L"://") + 3));
-}
-
 void Window::Permissions(Tab& tab, ICoreWebView2PermissionRequestedEventArgs* args) {
     ComPtr<ICoreWebView2PermissionRequestedEventArgs3> supported;
     if (FAILED(args->QueryInterface(IID_PPV_ARGS(&supported)))) {
@@ -1698,8 +1692,9 @@ void Window::Accept(bool fresh) {
         if (choice == 3) download->Cancel();
         if (choice == 2) {
             wchar_t* raw = nullptr;
-            if (SUCCEEDED(download->get_ResultFilePath(&raw))) {
-                const auto path = fs::path(ComString(raw));
+            const auto result = download->get_ResultFilePath(&raw);
+            const auto path = fs::path(ComString(raw));
+            if (SUCCEEDED(result)) {
                 std::error_code error;
                 PIDLIST_ABSOLUTE entry{};
                 if (path.is_absolute() && fs::is_regular_file(path, error) &&

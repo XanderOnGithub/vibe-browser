@@ -25,4 +25,19 @@ int main() {
             return 1;
         }
     }
+    constexpr Case origins[] = {
+        {L"https://EXAMPLE.test:443/path?x=1#fragment", L"https://example.test"},
+        {L"http://example.test:80/", L"http://example.test"},
+        {L"https://example.test:8443/path", L"https://example.test:8443"},
+        {L"http://[::1]:8080/path", L"http://[::1]:8080"},
+        {L"https://example.test@other.test/", L""},
+        {L"file:///C:/private/", L""},
+        {L"about:blank", L""}
+    };
+    for (const auto& test : origins) {
+        if (const auto actual = WebOrigin(test.input); actual != test.expected) {
+            std::wcerr << L"Origin for [" << test.input << L"] was [" << actual << L"]\n";
+            return 1;
+        }
+    }
 }
