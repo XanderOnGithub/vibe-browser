@@ -25,7 +25,7 @@ jobs:
           name: Veylune-CI-captures
           path: |
             build/palette.png
-            build/toolbar.png
+            build/toolbar*.png
             build/overflow.png
           if-no-files-found: ignore
       - name: Measure repeated startup

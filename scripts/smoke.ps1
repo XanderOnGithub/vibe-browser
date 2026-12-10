@@ -159,6 +159,14 @@ try {
         }
         try { Save-Capture (Get-Bounds $window -VisibleFrame) (Join-Path (Split-Path $PaletteCapture) 'toolbar.png') ([int](125 * $dpiScale)) }
         catch { Write-Warning "Toolbar capture unavailable: $_" }
+        $newTab = Get-Bounds ([BrowserTest]::GetDlgItem($window, 105))
+        $closeTab = Get-Bounds ([BrowserTest]::GetDlgItem($window, 1200))
+        $menuBounds = Get-Bounds $menu
+        if (($newTab.right - $newTab.left) -lt 33 * $dpiScale -or
+            ($closeTab.right - $closeTab.left) -lt 25 * $dpiScale -or
+            ($menuBounds.bottom - $menuBounds.top) -lt 39 * $dpiScale) {
+            throw 'The tab and toolbar controls lost their padded hit areas'
+        }
         $caption = Get-Bounds ([BrowserTest]::GetDlgItem($window, 300))
         $captionY = [int](($caption.top + $caption.bottom) / 2)
         $drag = Get-Hit $window ($caption.left - [int](18 * $dpiScale)) $captionY
@@ -171,6 +179,14 @@ try {
         }
         [BrowserTest]::SendCommand($window, 0x0111, [IntPtr]301, [IntPtr]::Zero) | Out-Null
         if (![BrowserTest]::IsZoomed($window)) { throw 'The maximize button did not maximize the window' }
+        try {
+            $captureDir = Split-Path $PaletteCapture
+            $cropHeight = [int](105 * $dpiScale)
+            Save-Capture (Get-Bounds $window -VisibleFrame) (Join-Path $captureDir 'toolbar-maximized.png') $cropHeight
+            [BrowserTest]::SendCommand($window, 0x0111, [IntPtr]132, [IntPtr]::Zero) | Out-Null
+            Save-Capture (Get-Bounds $window -VisibleFrame) (Join-Path $captureDir 'toolbar-dark.png') $cropHeight
+        } catch { Write-Warning "Maximized toolbar capture unavailable: $_" }
+        finally { [BrowserTest]::SendCommand($window, 0x0111, [IntPtr]131, [IntPtr]::Zero) | Out-Null }
         [BrowserTest]::SendCommand($window, 0x0111, [IntPtr]301, [IntPtr]::Zero) | Out-Null
         if ([BrowserTest]::IsZoomed($window)) { throw 'The restore button did not restore the window' }
         [BrowserTest]::SendCommand($window, 0x0111, [IntPtr]300, [IntPtr]::Zero) | Out-Null

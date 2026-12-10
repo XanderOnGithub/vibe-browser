@@ -20,7 +20,7 @@ Keep text surfaces opaque in light mode. In dark mode, Windows acrylic can appea
 
 - Place tabs in the title bar alongside the Windows caption buttons. Keep a clear drag area and one navigation row below. The address field is centered when space allows and caps at 640 DIP. On narrow windows, preserve the navigation buttons and let the address field use the available space between them.
 - Give Back, Forward, Reload, and the menu 42-by-40 DIP hit areas. Use 17 DIP Segoe Fluent Icons for toolbar actions, 15 DIP icons for denser rows and New Tab, and 13 DIP icons for window controls. Use a 10 DIP tab close glyph within its 26 DIP hit target. Use a quiet filled surface behind New Tab and the menu to make those actions easier to spot. Use Segoe MDL2 Assets when Fluent Icons is unavailable. Give icon buttons native accessible names. In the overflow menu, align action icons at left and keyboard shortcuts at right. Keep disabled actions visible at reduced emphasis.
-- Use approximately 6 DIP corner radii for tabs and button states and 12 DIP for the address field. Reserve indigo for focus, selection, and interaction feedback.
+- Use approximately 6 DIP corner radii for tabs and button states and 14 DIP for the address field. Reserve indigo for focus, selection, and interaction feedback.
 
 ## Motion and response
 
