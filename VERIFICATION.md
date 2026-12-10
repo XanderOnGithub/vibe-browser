@@ -1,16 +1,18 @@
-# Vibe Browser 0.2.1
+# Veylune 0.3.0
 
-Quick Search remains available through Ctrl+K inside Vibe Browser. It has native two-line suggestions with action indicators, keyboard and pointer selection, and a subtle opening animation. Windows accessibility settings control motion. The popup requests the Windows 11 acrylic system backdrop when transparency and composition are available and uses a solid surface otherwise.
+Quick Search remains available through Ctrl+K inside Veylune. It has native two-line suggestions with action indicators, keyboard and pointer selection, and a subtle opening animation. Windows accessibility settings control motion. The popup requests the Windows 11 acrylic system backdrop in dark mode when transparency and composition are available. Light mode and high contrast use solid surfaces.
 
 The address bar shows up to six local suggestions while typing. Up and Down choose a suggestion, Enter submits the chosen row or the typed address, and Escape dismisses the dropdown. Local matching uses open tabs and recent history. Google receives search text when a search is submitted.
 
 Moving a tab transfers its live WebView2 controller between native windows, retaining the current document and back history. After a WebView2 browser-process exit, the app rebuilds the environment and restores each window’s active tab. Background tabs are loaded when selected. Automatic recovery is limited to one attempt per minute, with manual Retry available after a subsequent failure.
 
+The toolbar uses a centered address field capped at 640 DIP. On narrower windows it shifts enough to keep the navigation buttons and connection status visible. Back, Forward, Reload, and the menu have 40 DIP targets and larger drawn icons. The update retains the existing installer identity and local profile.
+
 ## Windows verification
 
 GitHub Actions runs the x64 MSVC build, URL resolver tests, and a native Windows Server 2022 smoke test against controlled loopback pages. The smoke test exercises navigation, URL forwarding, Quick Search, address suggestions, tab moves with back history, a WebView2 process exit, a download, and clean shutdown. It also installs and removes the per-user package. The workflow publishes the executable, installer, ZIP, and SHA-256 checksums.
 
-The first-launch trace reports the native shell, WebView2 environment request and completion, controller creation, and first completed page. A separate benchmark starts three new Vibe Browser processes against the existing profile and reports the median. These are hosted runner timings over loopback. The first WebView2 controller was the largest first-launch cost in the measured run. Runtime version lookup now uses the initialized environment and the favicon decoder initializes on demand.
+The first-launch trace reports the native shell, WebView2 environment request and completion, controller creation, and first completed page. A separate benchmark starts three new Veylune processes against the existing profile and reports the median. These are hosted runner timings over loopback. The first WebView2 controller was the largest first-launch cost in the measured run. Runtime version lookup now uses the initialized environment and the favicon decoder initializes on demand.
 
 ## Known limitations
 

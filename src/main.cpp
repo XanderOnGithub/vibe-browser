@@ -6,7 +6,6 @@
 #include <uxtheme.h>
 #include <dwmapi.h>
 #include <d2d1.h>
-#include <dwrite.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <WebView2.h>
@@ -203,7 +202,6 @@ public:
     std::map<HWND, std::shared_ptr<Window>> windows;
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ID2D1Factory> drawing;
-    ComPtr<IDWriteFactory> writing;
     ComPtr<IWICImagingFactory> imaging;
     std::vector<Visit> history;
     std::vector<std::wstring> closed;
@@ -246,7 +244,6 @@ public:
     HFONT font{};
     HBRUSH background{}, inputBrush{};
     ComPtr<ID2D1HwndRenderTarget> target;
-    ComPtr<IDWriteTextFormat> textFormat;
     std::vector<std::unique_ptr<Tab>> tabs;
     std::vector<Row> rows;
     std::vector<std::function<void()>> deferred;
@@ -266,6 +263,7 @@ public:
     DWORD normalStyle{};
     int chromeHeight{};
     RECT addressField{};
+    int chromeTextHeight{};
     std::wstring findText;
     uint64_t latestFind{};
     bool menuActive{};
@@ -605,6 +603,13 @@ void Window::Theme() {
         }, reinterpret_cast<LPARAM>(nextFont));
         if (font) DeleteObject(font);
         font = nextFont;
+        if (auto dc = GetDC(hwnd)) {
+            const auto original = SelectObject(dc, font);
+            TEXTMETRICW metrics{};
+            if (GetTextMetricsW(dc, &metrics)) chromeTextHeight = metrics.tmHeight;
+            SelectObject(dc, original);
+            ReleaseDC(hwnd, dc);
+        }
     }
 
     for (const auto& tab : tabs) {
@@ -616,12 +621,6 @@ void Window::Theme() {
                 COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK : COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT);
             break;
         }
-    }
-    if (app.writing) {
-        textFormat.Reset();
-        app.writing->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f * dpi / 96.0f, L"", &textFormat);
-        if (textFormat) textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
     InvalidateRect(hwnd, nullptr, TRUE);
 }
@@ -659,9 +658,9 @@ void Window::Layout(bool reveal) {
     for (size_t i = 0; i < tabs.size(); ++i) {
         auto& tab = *tabs[i];
         const bool shown = i >= scroll && i < lastVisible;
-        const int closeWidth = Scale(22);
-        place(tab.button, x, stripY, actualWidth - closeWidth - 1, row, shown);
-        place(tab.close, x + actualWidth - closeWidth - 1, stripY, closeWidth, row, shown);
+        const int closeWidth = Scale(24);
+        place(tab.button, x, stripY, actualWidth - closeWidth, row, shown);
+        place(tab.close, x + actualWidth - closeWidth, stripY, closeWidth, row, shown);
         if (shown) x += actualWidth;
     }
     place(right, x, stripY, button, row, overflow);
@@ -685,15 +684,7 @@ void Window::Layout(bool reveal) {
     addressField = {fieldX, fieldY, fieldX + fieldWidth, fieldY + Scale(36)};
     const bool insecure = Current() && Current()->url.starts_with(L"http://");
     const int securityWidth = insecure ? Scale(73) : 0;
-    RECT editBounds{0, 0, 1, 1};
-    HDC editDc = GetDC(hwnd);
-    if (editDc) {
-        auto original = SelectObject(editDc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
-        DrawTextW(editDc, L"Address", -1, &editBounds, DT_CALCRECT | DT_SINGLELINE);
-        SelectObject(editDc, original);
-        ReleaseDC(hwnd, editDc);
-    }
-    const int textHeight = std::clamp(static_cast<int>(editBounds.bottom), Scale(16), Scale(30));
+    const int textHeight = std::clamp(chromeTextHeight, Scale(16), Scale(30));
     const int textY = fieldY + (Scale(36) - textHeight) / 2;
     place(identity, fieldX + Scale(12), textY, securityWidth, textHeight, insecure);
     place(address, fieldX + securityWidth + Scale(12), textY, fieldWidth - securityWidth - Scale(24), textHeight);
@@ -739,7 +730,7 @@ void Window::Paint() {
                 target->FillRoundedRectangle(field, brush.Get());
                 const bool focused = GetFocus() == address;
                 brush->SetColor(D2D1::ColorF(static_cast<UINT32>(focused ?
-                    (dark ? 0x89A9E0 : 0x547ABD) : (dark ? 0x3F4858 : 0xD6DEEA))));
+                    (dark ? 0xA7A8F1 : 0x6269AE) : (dark ? 0x3F4858 : 0xD6DEEA))));
                 target->DrawRoundedRectangle(field, brush.Get(), focused ? static_cast<float>(Scale(2)) : 1.0f);
                 brush->SetColor(D2D1::ColorF(static_cast<UINT32>(dark ? 0x343434 : 0xDEDEDE)));
                 const float line = static_cast<float>(chromeHeight) - 0.5f;
@@ -1516,7 +1507,7 @@ void Window::DrawPaletteRow(const DRAWITEMSTRUCT& item) {
     const bool selected = (item.itemState & ODS_SELECTED) != 0;
     const bool hovered = hoverRow == static_cast<int>(item.itemID);
     const auto surface = contrast ? GetSysColor(COLOR_WINDOW) : dark ? RGB(33, 35, 38) : RGB(250, 250, 251);
-    const auto accent = contrast ? GetSysColor(COLOR_HIGHLIGHT) : dark ? RGB(54, 64, 79) : RGB(226, 237, 251);
+    const auto accent = contrast ? GetSysColor(COLOR_HIGHLIGHT) : dark ? RGB(59, 63, 92) : RGB(234, 235, 249);
     const auto ink = contrast ? GetSysColor(selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT) :
         dark ? RGB(248, 249, 251) : RGB(28, 31, 39);
     const auto detail = contrast ? ink : dark ? RGB(178, 190, 207) : RGB(75, 89, 110);
@@ -1947,7 +1938,7 @@ void Window::Command(int action) {
     case ClearData: Clear(); break;
     case DefaultApps: ShellExecuteW(hwnd, L"open", L"ms-settings:defaultapps", nullptr, nullptr, SW_SHOWNORMAL); break;
     case About:
-        MessageBoxW(hwnd, (std::wstring(BROWSER_NAME) + L" 0.2.1\nWebView2 Runtime " +
+        MessageBoxW(hwnd, (std::wstring(BROWSER_NAME) + L" 0.3.0\nWebView2 Runtime " +
             (app.runtimeVersion.empty() ? L"unavailable" : app.runtimeVersion)).c_str(),
             BROWSER_NAME, MB_OK | MB_ICONINFORMATION);
         break;
@@ -2139,7 +2130,6 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         const RECT& placement = *reinterpret_cast<RECT*>(lparam);
         SetWindowPos(hwnd, nullptr, placement.left, placement.top, placement.right - placement.left,
             placement.bottom - placement.top, SWP_NOACTIVATE | SWP_NOZORDER);
-        textFormat.Reset();
         Theme();
         if (palette) {
             for (auto child : {query, results})
@@ -2188,7 +2178,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         if (selected || press || (hover && !disabled)) {
             const auto surface = contrast ? GetSysColor(selected || press ? COLOR_HIGHLIGHT : COLOR_BTNFACE) :
                 dark ? (press ? RGB(63, 74, 91) : hover ? RGB(49, 57, 70) : RGB(39, 45, 55)) :
-                    (press ? RGB(209, 224, 250) : hover ? RGB(225, 233, 247) : RGB(255, 255, 255));
+                    (press ? RGB(219, 222, 246) : hover ? RGB(230, 233, 248) : RGB(255, 255, 255));
             SetDCBrushColor(dc, surface);
             auto brush = SelectObject(dc, GetStockObject(DC_BRUSH));
             auto pen = SelectObject(dc, GetStockObject(NULL_PEN));
@@ -2344,7 +2334,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
                 return SUCCEEDED(item.operation->get_State(&state)) &&
                     state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
             });
-            if (pending && MessageBoxW(hwnd, L"Downloads are still running. Close Vibe Browser?",
+            if (pending && MessageBoxW(hwnd, L"Downloads are still running. Close Veylune?",
                 BROWSER_NAME, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return 0;
             app.Save(true);
         }
@@ -2557,7 +2547,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     auto name = std::wstring(L"Local\\VibeBrowser-") + std::to_wstring(std::hash<std::wstring>{}(Fold(local.wstring())));
     HANDLE mutex = CreateMutexW(nullptr, FALSE, name.c_str());
     if (!mutex) {
-        MessageBoxW(nullptr, L"Vibe Browser could not initialize its instance lock.", BROWSER_NAME, MB_ICONERROR);
+        MessageBoxW(nullptr, L"Veylune could not initialize its instance lock.", BROWSER_NAME, MB_ICONERROR);
         OleUninitialize();
         return 1;
     }
@@ -2582,10 +2572,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     int exitCode = 0;
     {
-        App app(instance, local / BROWSER_NAME);
+        App app(instance, local / PROFILE_DIR);
         D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, app.drawing.GetAddressOf());
-        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-            reinterpret_cast<IUnknown**>(app.writing.GetAddressOf()));
         app.processStarted = processStarted;
         wchar_t tracePath[32768]{};
         DWORD length = GetEnvironmentVariableW(L"VIBE_STARTUP_TRACE", tracePath, ARRAYSIZE(tracePath));

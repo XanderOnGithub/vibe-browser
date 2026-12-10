@@ -1,8 +1,8 @@
-# Vibe Browser
+# Veylune
 
-Vibe Browser is a native Windows 11 browser with Google as the home page and default search provider. Quick Search opens with **Ctrl+K** while Vibe Browser has focus.
+Veylune is a native Windows 11 browser with Google as the home page and default search provider. Quick Search opens with **Ctrl+K** while Veylune has focus.
 
-Download the Windows x64 package from [GitHub Releases](https://github.com/XanderOnGithub/vibe-browser/releases). Run **VibeBrowser.exe** directly, or use **VibeBrowser-Setup-x64.exe** for per-user installation and a Start menu shortcut. The package uses the Microsoft Edge WebView2 Evergreen Runtime. Install the runtime from Microsoft if the app reports it missing.
+Download the Windows x64 package from [GitHub Releases](https://github.com/XanderOnGithub/vibe-browser/releases). Run **Veylune.exe** directly, or use **Veylune-Setup-x64.exe** for per-user installation and a Start menu shortcut. The package uses the Microsoft Edge WebView2 Evergreen Runtime. Install the runtime from Microsoft if the app reports it missing.
 
 ## Build
 
@@ -37,12 +37,12 @@ The app uses the pinned WebView2 SDK and a static loader. The ARM64 preset build
 
 In Quick Search, Up and Down select a result, Enter activates it, Ctrl+Enter opens a navigation in a new tab, and Escape dismisses the popup. The address bar also suggests open tabs and recent history as you type. Use the same arrow keys to choose a suggestion, or press Enter to submit the typed address directly.
 
-Use **Move tab to new window** in a tab’s context menu to take its live page and back history with you. After WebView2 exits unexpectedly, Vibe Browser tries to restore each window’s active tab.
+Use **Move tab to new window** in a tab’s context menu to take its live page and back history with you. After WebView2 exits unexpectedly, Veylune tries to restore each window’s active tab.
 
 ## Implementation and scope
 
 The Win32 shell owns the shared WebView2 environment and one native controller per loaded tab. Tab callbacks look up stable IDs through a weak window reference. Restored background tabs initialize when selected. Settings, history and session snapshots are stored under `%LOCALAPPDATA%\Vibe Browser` and written on a background thread. Website data lives in the dedicated WebView2 profile.
 
-HTTP and HTTPS are the supported user navigation schemes. The browser leaves certificate validation, process isolation and attachment security to Evergreen. Native host objects and page-to-host messages are disabled. Permissions are granted per request. External launches accept a validated HTTP or HTTPS URL. The installer registers Vibe Browser in Windows Default Apps and leaves the current default under Windows control.
+HTTP and HTTPS are the supported user navigation schemes. The browser leaves certificate validation, process isolation and attachment security to Evergreen. Native host objects and page-to-host messages are disabled. Permissions are granted per request. External launches accept a validated HTTP or HTTPS URL. The installer registers Veylune in Windows Default Apps and leaves the current default under Windows control.
 
-See [verification and known limitations](VERIFICATION.md) and [dependency notices](THIRD_PARTY_NOTICES.md).
+See the [design guide](DESIGN.md), [verification and known limitations](VERIFICATION.md) and [dependency notices](THIRD_PARTY_NOTICES.md).

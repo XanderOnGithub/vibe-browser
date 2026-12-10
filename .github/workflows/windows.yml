@@ -33,7 +33,7 @@ jobs:
       - name: Test installer
         shell: pwsh
         run: |
-          $setup = Start-Process dist/VibeBrowser-Setup-x64.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          $setup = Start-Process dist/Veylune-Setup-x64.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
           if ($setup.ExitCode) { throw "Installer exit code $($setup.ExitCode)" }
           $install = Join-Path $env:LOCALAPPDATA 'Programs/VibeBrowser'
           if (!(Test-Path "$install/VibeBrowser.exe")) { throw 'Installed executable is missing' }
@@ -41,7 +41,7 @@ jobs:
           if ($uninstall.ExitCode -or (Test-Path "$install/VibeBrowser.exe")) { throw 'Uninstall failed' }
       - uses: actions/upload-artifact@v4
         with:
-          name: Vibe-Browser-Windows-x64
+          name: Veylune-Windows-x64
           path: dist/*
           if-no-files-found: error
       - name: Publish Windows prerelease
@@ -50,5 +50,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME --verify-tag --prerelease --title "Vibe Browser $env:GITHUB_REF_NAME" --notes-file VERIFICATION.md dist/VibeBrowser.exe dist/VibeBrowser-x64.zip dist/VibeBrowser-Setup-x64.exe dist/SHA256SUMS.txt
+          gh release create $env:GITHUB_REF_NAME --verify-tag --prerelease --title "Veylune $env:GITHUB_REF_NAME" --notes-file VERIFICATION.md dist/Veylune.exe dist/Veylune-x64.zip dist/Veylune-Setup-x64.exe dist/SHA256SUMS.txt
           if ($LASTEXITCODE) { throw "GitHub release creation failed" }

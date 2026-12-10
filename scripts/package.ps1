@@ -11,14 +11,14 @@ function Sign-Release([string]$Path) {
     if ($result.Status -ne 'Valid') { throw "Signing failed for $Path" }
 }
 Sign-Release $app
-Copy-Item $app dist/VibeBrowser.exe
-Compress-Archive -Force -Path $app, README.md, VERIFICATION.md, THIRD_PARTY_NOTICES.md -DestinationPath dist/VibeBrowser-x64.zip
+Copy-Item $app dist/Veylune.exe
+Compress-Archive -Force -Path dist/Veylune.exe, README.md, DESIGN.md, VERIFICATION.md, THIRD_PARTY_NOTICES.md -DestinationPath dist/Veylune-x64.zip
 $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
 if (!$iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
 if (!(Test-Path $iscc)) { throw 'Inno Setup 6 is required to create the installer.' }
 & $iscc installer/vibe.iss
 if ($LASTEXITCODE) { throw "Inno Setup returned $LASTEXITCODE" }
-Sign-Release dist/VibeBrowser-Setup-x64.exe
+Sign-Release dist/Veylune-Setup-x64.exe
 $files = Get-ChildItem dist -File | Where-Object { $_.Extension -in '.exe', '.zip' }
 $files | ForEach-Object {
     $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
