@@ -194,12 +194,12 @@ try {
     } | Out-Null
     [BrowserTest]::PostMessage($window, 0x0111, [IntPtr]142, [IntPtr]::Zero) | Out-Null
     $moved = Wait-For 'a separate native window for the moved tab' {
-        $candidate = [BrowserTest]::FindWindow('VibeBrowser.Window', 'Vibe Smoke Fixture Three — Veylune')
+        $candidate = [BrowserTest]::FindWindow('VibeBrowser.Window', 'Vibe Smoke Fixture Three')
         if ($candidate -ne [IntPtr]::Zero -and $candidate -ne $window) { $candidate }
     }
     [BrowserTest]::PostMessage($moved, 0x0111, [IntPtr]100, [IntPtr]::Zero) | Out-Null
     Wait-For 'the moved tab retaining its back history' {
-        [BrowserTest]::FindWindow('VibeBrowser.Window', 'Vibe Smoke Fixture Two — Veylune') -eq $moved
+        [BrowserTest]::FindWindow('VibeBrowser.Window', 'Vibe Smoke Fixture Two') -eq $moved
     } | Out-Null
     [BrowserTest]::PostMessage($moved, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 

@@ -42,7 +42,7 @@ constexpr UINT DeferredMessage = WM_APP + 7;
 constexpr UINT RecoverMessage = WM_APP + 8;
 constexpr UINT_PTR SaveTimer = 1;
 constexpr UINT_PTR SleepTimer = 2;
-constexpr int Strip = 34, Toolbar = 46;
+constexpr int Strip = 38, Toolbar = 46;
 constexpr int MaxTabs = 150;
 constexpr DWORD InstanceMagic = 0x56494245;
 
@@ -265,7 +265,7 @@ public:
     void StepResult(int direction);
     WINDOWPLACEMENT normalPlacement{sizeof(WINDOWPLACEMENT)};
     DWORD normalStyle{};
-    int chromeHeight{};
+    int chromeHeight{}, captionStart{}, stripHeight{};
     RECT addressField{};
     int chromeTextHeight{};
     std::wstring findText;
@@ -281,6 +281,10 @@ public:
     void Theme();
     void Layout(bool reveal = true);
     void Paint();
+    void ExtendCaption();
+    int TopResizeBorder() const;
+    int CaptionStart(int clientWidth) const;
+    LRESULT HitTest(LPARAM);
     void DrawConnectionStatus(const DRAWITEMSTRUCT&);
     void DrawChromeIcon(HDC, const RECT&, UINT, COLORREF);
     int Scale(int dip) const { return MulDiv(dip, static_cast<int>(dpi), 96); }
@@ -647,14 +651,17 @@ void Window::Layout(bool reveal) {
     GetClientRect(hwnd, &client);
     const int width = client.right, height = client.bottom;
     const bool show = !(browserFull || websiteFull);
-    chromeHeight = show ? Scale(Strip + Toolbar) : 0;
+    stripHeight = Scale(Strip) + (IsZoomed(hwnd) ? 0 : TopResizeBorder());
+    chromeHeight = show ? stripHeight + Scale(Toolbar) : 0;
+    captionStart = CaptionStart(width);
     auto place = [&](HWND child, int x, int y, int w, int h, bool visible = true) {
         if (child) SetWindowPos(child, nullptr, x, y, std::max(0, w), std::max(0, h),
             SWP_NOACTIVATE | SWP_NOZORDER | (show && visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     };
     const int gap = Scale(5), button = Scale(32), row = Scale(28);
-    const int stripY = Scale(3);
-    const int usable = std::max(Scale(54), width - 3 * button - gap * 2);
+    const int stripY = stripHeight - row - Scale(4);
+    const int tabWidth = std::max(0, captionStart - Scale(36));
+    const int usable = std::max(Scale(54), tabWidth - 3 * button - gap * 2);
     const int minTab = Scale(52);
     const int count = static_cast<int>(tabs.size());
     const int visible = std::max(1, usable / minTab);
@@ -667,7 +674,7 @@ void Window::Layout(bool reveal) {
     }
     if (count > 0) scroll = std::min(scroll, tabs.size() - std::min(tabs.size(), slots));
     lastVisible = std::min(scroll + slots, tabs.size());
-    const int actualWidth = std::clamp((overflow ? usable : width - button - 2 * gap) /
+    const int actualWidth = std::clamp((overflow ? usable : tabWidth - button - 2 * gap) /
         std::max(1, static_cast<int>(lastVisible - scroll)), minTab, Scale(210));
     int x = gap;
     place(left, x, stripY, button, row, overflow);
@@ -684,7 +691,7 @@ void Window::Layout(bool reveal) {
     if (overflow) x += button;
     place(plus, x, stripY, button, row);
     const int navWidth = Scale(40), navGap = Scale(3), side = Scale(10);
-    const int navY = Scale(Strip + 4), navHeight = Scale(38);
+    const int navY = stripHeight + Scale(4), navHeight = Scale(38);
     place(back, side, navY, navWidth, navHeight);
     place(forward, side + navWidth + navGap, navY, navWidth, navHeight);
     place(reload, side + 2 * (navWidth + navGap), navY, navWidth, navHeight);
@@ -697,7 +704,7 @@ void Window::Layout(bool reveal) {
     const int fieldWidth = std::min({std::max(Scale(240), centeredWidth), availableWidth, Scale(640)});
     const int fieldX = std::clamp((width - fieldWidth) / 2, leftEdge,
         std::max(leftEdge, rightEdge - fieldWidth));
-    const int fieldY = Scale(Strip + 5);
+    const int fieldY = stripHeight + Scale(5);
     addressField = {fieldX, fieldY, fieldX + fieldWidth, fieldY + Scale(36)};
     const bool insecure = Current() && Current()->url.starts_with(L"http://");
     const int securityWidth = insecure ? Scale(73) : 0;
@@ -738,7 +745,7 @@ void Window::Paint() {
                 target->BeginDraw();
                 target->Clear(top);
                 brush->SetColor(bar);
-                target->FillRectangle(D2D1::RectF(0, static_cast<float>(Scale(Strip)),
+                target->FillRectangle(D2D1::RectF(0, static_cast<float>(stripHeight),
                     static_cast<float>(rect.right), static_cast<float>(chromeHeight)), brush.Get());
                 brush->SetColor(D2D1::ColorF(static_cast<UINT32>(dark ? 0x282C35 : 0xFFFFFF)));
                 const auto field = D2D1::RoundedRect(D2D1::RectF(static_cast<float>(addressField.left),
@@ -1155,7 +1162,7 @@ void Window::Update(bool updateText) {
         InvalidateRect(item->button, nullptr, FALSE);
         InvalidateRect(item->close, nullptr, FALSE);
     }
-    SetWindowTextW(hwnd, (tab->title + L" — " + BROWSER_NAME).c_str());
+    SetWindowTextW(hwnd, tab->title.empty() ? BROWSER_NAME : tab->title.c_str());
     const auto message = app.runtimeFailed ?
         (app.runtimeError == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ?
             L"Install Microsoft Edge WebView2 Runtime" : L"WebView2 could not start. Retry") :
@@ -1996,6 +2003,7 @@ void Window::Full(bool browser, bool enabled) {
         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    ExtendCaption();
     Layout();
 }
 
@@ -2155,10 +2163,70 @@ void Window::DrawChromeIcon(HDC dc, const RECT& bounds, UINT id, COLORREF color)
     DeleteObject(pen);
 }
 
+int Window::TopResizeBorder() const {
+    return GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+}
+
+void Window::ExtendCaption() {
+    const MARGINS margins{0, 0, (browserFull || websiteFull) ? 0 : Scale(Strip), 0};
+    DwmExtendFrameIntoClientArea(hwnd, &margins);
+}
+
+int Window::CaptionStart(int clientWidth) const {
+    RECT buttons{}, window{};
+    POINT origin{};
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CAPTION_BUTTON_BOUNDS, &buttons, sizeof(buttons))) &&
+        buttons.right > buttons.left && GetWindowRect(hwnd, &window) && ClientToScreen(hwnd, &origin)) {
+        const int left = window.left + buttons.left - origin.x;
+        if (left > 0 && left < clientWidth) return left;
+    }
+    return std::max(0, clientWidth - Scale(145));
+}
+
+LRESULT Window::HitTest(LPARAM coordinates) {
+    const auto standard = DefWindowProcW(hwnd, WM_NCHITTEST, 0, coordinates);
+    if (browserFull || websiteFull || standard != HTCLIENT) return standard;
+    POINT point{GET_X_LPARAM(coordinates), GET_Y_LPARAM(coordinates)};
+    ScreenToClient(hwnd, &point);
+    if (!IsZoomed(hwnd) && point.y < TopResizeBorder()) {
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        if (point.x < TopResizeBorder()) return HTTOPLEFT;
+        if (point.x >= client.right - TopResizeBorder()) return HTTOPRIGHT;
+        return HTTOP;
+    }
+    if (point.y < stripHeight && point.x < captionStart) {
+        const auto child = ChildWindowFromPointEx(hwnd, point, CWP_SKIPINVISIBLE);
+        if (!child || child == hwnd) return HTCAPTION;
+    }
+    return HTCLIENT;
+}
+
 LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
+    LRESULT dwm{};
+    if (!(browserFull || websiteFull) && (message == WM_NCHITTEST || message == WM_NCMOUSEMOVE ||
+        message == WM_NCMOUSELEAVE || message == WM_NCLBUTTONDOWN || message == WM_NCLBUTTONUP) &&
+        DwmDefWindowProc(hwnd, message, wparam, lparam, &dwm)) return dwm;
     switch (message) {
+    case WM_NCCALCSIZE: {
+        if (browserFull || websiteFull) break;
+        RECT* client = wparam ? &reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0] :
+            reinterpret_cast<RECT*>(lparam);
+        const RECT window = *client;
+        DefWindowProcW(hwnd, message, wparam, lparam);
+        client->top = window.top;
+        if (IsZoomed(hwnd)) {
+            MONITORINFO monitor{sizeof(monitor)};
+            if (GetMonitorInfoW(MonitorFromRect(&window, MONITOR_DEFAULTTONEAREST), &monitor))
+                client->top = std::max(client->top, monitor.rcWork.top);
+        }
+        return 0;
+    }
+    case WM_NCHITTEST: return HitTest(lparam);
+    case WM_DWMCOMPOSITIONCHANGED: ExtendCaption(); return 0;
     case WM_CREATE: {
         dpi = GetDpiForWindow(hwnd);
+        ExtendCaption();
         Theme();
         back = Button(*this, L"Back", Back);
         forward = Button(*this, L"Forward", Forward);
@@ -2174,6 +2242,8 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         right = Button(*this, L"Scroll tabs right", ScrollRight);
         status = Button(*this, L"Reload page", StatusMessage);
         SetTimer(hwnd, SleepTimer, 30000, nullptr);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         return 0;
     }
     case WM_GETMINMAXINFO: {
@@ -2184,6 +2254,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case WM_DPICHANGED: {
         dpi = HIWORD(wparam);
+        ExtendCaption();
         const RECT& placement = *reinterpret_cast<RECT*>(lparam);
         SetWindowPos(hwnd, nullptr, placement.left, placement.top, placement.right - placement.left,
             placement.bottom - placement.top, SWP_NOACTIVATE | SWP_NOZORDER);
