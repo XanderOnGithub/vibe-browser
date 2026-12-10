@@ -1,0 +1,60 @@
+name: Release rebuild diagnostic
+on:
+  push:
+    branches: [diagnostics/defender-v040]
+    paths: ['.github/workflows/release-rebuild-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  rebuild:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v0.4.0
+          persist-credentials: false
+      - run: cmake --preset windows-x64
+      - run: cmake --build --preset windows-x64
+      - name: Compare the rebuilt and published executables without running either
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/XanderOnGithub/vibe-browser/releases/download/v0.4.0/Veylune.exe'
+          Invoke-WebRequest $url -OutFile published.exe -TimeoutSec 45
+          if ((Get-FileHash published.exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne
+              'e15baea33002729c6240f47f75315013957e23bef66ebff6ec2b9b8ca623690c') {
+            throw 'Unexpected hash for published v0.4.0 executable'
+          }
+          @'
+          from hashlib import sha256
+          from pathlib import Path
+          import struct
+
+          def inspect(path):
+              data = Path(path).read_bytes()
+              offset, = struct.unpack_from('<I', data, 0x3c)
+              _, count, _, _, _, optional_size, _ = struct.unpack_from('<HHIIIHH', data, offset + 4)
+              table = offset + 24 + optional_size
+              sections = {}
+              end = 0
+              for index in range(count):
+                  item = table + index * 40
+                  name, virtual_len, _, length, start = struct.unpack_from('<8sIIII', data, item)
+                  sections[name.rstrip(b'\0').decode()] = (min(length, virtual_len), sha256(
+                      data[start:start + min(length, virtual_len)]
+                  ).hexdigest())
+                  end = max(end, start + length)
+              return sha256(data).hexdigest(), sections, len(data) - end
+
+          release, original, original_overlay = inspect('published.exe')
+          rebuild, rebuilt, rebuilt_overlay = inspect('build/x64/Release/VibeBrowser.exe')
+          print('Published SHA-256:', release)
+          print('Rebuilt SHA-256:', rebuild)
+          print('Bytes beyond the last section:', original_overlay, rebuilt_overlay)
+          for name in sorted(original.keys() | rebuilt.keys()):
+              print(f'{name:10s} {"identical" if original.get(name) == rebuilt.get(name) else "different"}')
+              if original.get(name) != rebuilt.get(name):
+                  print('  release', original.get(name), 'rebuild', rebuilt.get(name))
+          '@ | Set-Content -Encoding UTF8 compare-release.py
+          python compare-release.py
