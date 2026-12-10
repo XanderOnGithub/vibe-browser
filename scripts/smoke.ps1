@@ -13,6 +13,8 @@ public static class BrowserTest {
     public static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")]
     public static extern int GetSystemMetrics(int metric);
+    [DllImport("user32.dll")]
+    public static extern bool IsZoomed(IntPtr window);
     [DllImport("dwmapi.dll")]
     public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect bounds, int size);
     [DllImport("user32.dll")]
@@ -20,6 +22,7 @@ public static class BrowserTest {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr FindWindow(string className, string title);
     public static IntPtr MainWindow() { return FindWindow("VibeBrowser.Window", null); }
+    public static IntPtr OverflowMenu() { return FindWindow("#32768", null); }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, IntPtr title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -49,6 +52,11 @@ function Get-Bounds([IntPtr]$Handle, [switch]$VisibleFrame) {
     if ($VisibleFrame -and [BrowserTest]::DwmGetWindowAttribute($Handle, 9, [ref]$rect, 16) -eq 0) { return $rect }
     if (![BrowserTest]::GetWindowRect($Handle, [ref]$rect)) { throw "Window bounds unavailable" }
     $rect
+}
+
+function Get-Hit([IntPtr]$Window, [int]$X, [int]$Y) {
+    $position = (($Y -band 0xffff) -shl 16) -bor ($X -band 0xffff)
+    [int][BrowserTest]::SendCommand($Window, 0x0084, [IntPtr]::Zero, [IntPtr]$position)
 }
 
 function Save-Capture($Bounds, [string]$Path, [int]$Height = 0) {
@@ -149,6 +157,37 @@ try {
         }
         try { Save-Capture (Get-Bounds $window -VisibleFrame) (Join-Path (Split-Path $PaletteCapture) 'toolbar.png') ([int](125 * $dpiScale)) }
         catch { Write-Warning "Toolbar capture unavailable: $_" }
+        $caption = [BrowserTest+Rect]::new()
+        $visible = Get-Bounds $window -VisibleFrame
+        if ([BrowserTest]::DwmGetWindowAttribute($window, 5, [ref]$caption, 16) -ne 0 -or $caption.right -le $caption.left) {
+            throw 'Windows caption button bounds were not available'
+        }
+        $drag = Get-Hit $window ($w.left + $caption.left - [int](18 * $dpiScale)) ($visible.top + [int](22 * $dpiScale))
+        if ($drag -ne 2) { throw "Title bar drag region hit test returned $drag" }
+        $captionY = $w.top + [int](($caption.top + $caption.bottom) / 2)
+        $cell = ($caption.right - $caption.left) / 3
+        foreach ($index in 0..2) {
+            $hit = Get-Hit $window ($w.left + $caption.left + [int](($index + 0.5) * $cell)) $captionY
+            $expected = @(8, 9, 20)[$index]
+            if ($hit -ne $expected) { throw "Caption button $index expected hit $expected, got $hit" }
+        }
+        [BrowserTest]::SendCommand($window, 0x0112, [IntPtr]0xf030, [IntPtr]::Zero) | Out-Null
+        if (![BrowserTest]::IsZoomed($window)) { throw 'Windows maximize did not take effect' }
+        [BrowserTest]::SendCommand($window, 0x0112, [IntPtr]0xf120, [IntPtr]::Zero) | Out-Null
+        if ([BrowserTest]::IsZoomed($window)) { throw 'Windows restore did not take effect' }
+
+        [BrowserTest]::PostMessage($window, 0x0111, [IntPtr]104, [IntPtr]::Zero) | Out-Null
+        try {
+            $overflow = Wait-For 'native overflow popup' {
+                $found = [BrowserTest]::OverflowMenu()
+                if ($found -ne [IntPtr]::Zero) { $found }
+            } 5
+            try { Save-Capture (Get-Bounds $overflow -VisibleFrame) (Join-Path (Split-Path $PaletteCapture) 'overflow.png') }
+            catch { Write-Warning "Overflow capture unavailable: $_" }
+        } finally {
+            [BrowserTest]::SendCommand($window, 0x001f, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+        }
+        Write-Host 'Native caption controls, title bar dragging, maximize and restore, and the overflow popup passed.'
         Write-Host 'Centered address layout and narrow toolbar spacing passed.'
     }
     # Invoke the same WM_COMMAND as the Quick Search menu item.

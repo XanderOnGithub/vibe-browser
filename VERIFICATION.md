@@ -8,6 +8,8 @@ Moving a tab transfers its live WebView2 controller between native windows, reta
 
 The toolbar uses a centered address field capped at 640 DIP. On narrower windows it shifts enough to keep the navigation buttons and connection status visible. Back, Forward, Reload, and the menu have 40 DIP targets and larger drawn icons. The update retains the existing installer identity and local profile.
 
+Tabs occupy the title bar alongside Windows minimize, maximize, and close. Alt+Tab and taskbar previews use the page title. The toolbar, Quick Search, and overflow menu use Segoe Fluent Icons with a Windows font fallback. The overflow remains a native keyboard-operated popup.
+
 ## Windows verification
 
 GitHub Actions runs the x64 MSVC build, URL resolver tests, and a native Windows Server 2022 smoke test against controlled loopback pages. The smoke test exercises navigation, URL forwarding, Quick Search, address suggestions, tab moves with back history, a WebView2 process exit, a download, and clean shutdown. It also installs and removes the per-user package. The workflow publishes the executable, installer, ZIP, and SHA-256 checksums.
@@ -16,7 +18,7 @@ The first-launch trace reports the native shell, WebView2 environment request an
 
 ## Known limitations
 
-- The Windows Server runner exercises the solid palette fallback. Windows 11 acrylic, system animation settings, high contrast, Narrator, and per-monitor DPI still need interactive verification.
+- The Windows Server runner exercises the solid palette fallback. Windows 11 acrylic, system animation settings, high contrast, Narrator, Windows 11 Snap Layout hover, and per-monitor DPI still need interactive verification.
 - The smoke fixtures cover local pages and a download. Real-site authentication popups, fullscreen video, accessibility and longer stress runs remain unverified.
 - Browser-process recovery reloads page URLs. Live page state is lost when the engine exits, and renderer failures retain a manual reload action.
 - Permission prompts are per request. Persistent permission controls and per-category data clearing remain unavailable.
