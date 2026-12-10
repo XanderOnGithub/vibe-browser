@@ -57,6 +57,40 @@ enum Id {
     TabButton = 1000, TabCloseButton = 1200, PaletteInput = 1400, PaletteList
 };
 
+namespace Glyph {
+    constexpr wchar_t Add = L'\uE710', More = L'\uE712', Settings = L'\uE713';
+    constexpr wchar_t Stop = L'\uE71A', Search = L'\uE721', Forward = L'\uE72A';
+    constexpr wchar_t Back = L'\uE72B', Refresh = L'\uE72C', Print = L'\uE749';
+    constexpr wchar_t Left = L'\uE76B', Right = L'\uE76C', Globe = L'\uE774';
+    constexpr wchar_t NewWindow = L'\uE78B', Exit = L'\uE7E8', History = L'\uE81C';
+    constexpr wchar_t Download = L'\uE896', Zoom = L'\uE8A3', Switch = L'\uE8AB';
+    constexpr wchar_t Close = L'\uE8BB', Info = L'\uE946';
+}
+
+struct OverflowItem {
+    UINT command;
+    const wchar_t* text;
+    const wchar_t* shortcut;
+    wchar_t icon;
+    wchar_t fallback;
+};
+
+constexpr OverflowItem OverflowItems[] = {
+    {NewTab, L"New tab", L"Ctrl+T", Glyph::Add, L'+'},
+    {NewWindow, L"New window", L"Ctrl+N", Glyph::NewWindow, L'↗'},
+    {Quick, L"Quick Search", L"Ctrl+K", Glyph::Search, L'⌕'},
+    {0, nullptr, nullptr, 0, 0},
+    {History, L"History", L"Ctrl+H", Glyph::History, L'◷'},
+    {Downloads, L"Downloads", L"Ctrl+J", Glyph::Download, L'↓'},
+    {Find, L"Find in page", L"Ctrl+F", Glyph::Search, L'⌕'},
+    {Print, L"Print", L"Ctrl+P", Glyph::Print, L'▤'},
+    {ZoomReset, L"Zoom", L"", Glyph::Zoom, L'+'},
+    {0, nullptr, nullptr, 0, 0},
+    {Settings, L"Settings", L"", Glyph::Settings, L'⚙'},
+    {About, L"About", L"", Glyph::Info, L'ⓘ'},
+    {Exit, L"Exit", L"", Glyph::Exit, L'×'}
+};
+
 enum class State { Creating, Loading, Ready, Hidden, Suspended, Failed, Closing, Closed };
 enum class PaletteMode { Search, History, Downloads, Find, Address };
 enum class RowAction { Navigate, Switch, Download };
@@ -243,7 +277,7 @@ public:
     App& app;
     HWND hwnd{}, address{}, back{}, forward{}, reload{}, more{}, plus{}, left{}, right{};
     HWND status{}, identity{}, palette{}, query{}, results{}, previousFocus{};
-    HFONT font{};
+    HFONT font{}, toolbarIcons{}, smallIcons{};
     HBRUSH background{}, inputBrush{};
     ComPtr<ID2D1HwndRenderTarget> target;
     ComPtr<ID2D1DCRenderTarget> badgeTarget;
@@ -287,6 +321,8 @@ public:
     LRESULT HitTest(LPARAM);
     void DrawConnectionStatus(const DRAWITEMSTRUCT&);
     void DrawChromeIcon(HDC, const RECT&, UINT, COLORREF);
+    void DrawGlyph(HDC, RECT, wchar_t, wchar_t, COLORREF, bool small = false);
+    void DrawOverflowItem(const DRAWITEMSTRUCT&);
     int Scale(int dip) const { return MulDiv(dip, static_cast<int>(dpi), 96); }
     Tab* Current() const { return active < tabs.size() ? tabs[active].get() : nullptr; }
     Tab* Lookup(UINT_PTR id) const;
@@ -585,6 +621,29 @@ HWND Window::Control(const wchar_t* type, const wchar_t* label, DWORD style, int
     return child;
 }
 
+static HFONT IconFont(HWND window, int pixels) {
+    auto dc = GetDC(window);
+    if (!dc) return nullptr;
+    HFONT chosen{};
+    for (const auto face : {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"}) {
+        auto candidate = CreateFontW(-pixels, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY,
+            DEFAULT_PITCH, face);
+        if (!candidate) continue;
+        const auto old = SelectObject(dc, candidate);
+        wchar_t actual[LF_FACESIZE]{};
+        GetTextFaceW(dc, ARRAYSIZE(actual), actual);
+        SelectObject(dc, old);
+        if (_wcsicmp(actual, face) == 0) {
+            chosen = candidate;
+            break;
+        }
+        DeleteObject(candidate);
+    }
+    ReleaseDC(window, dc);
+    return chosen;
+}
+
 void Window::Theme() {
     HIGHCONTRASTW high{sizeof(high)};
     SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(high), &high, 0);
@@ -602,6 +661,11 @@ void Window::Theme() {
         dark ? RGB(30, 33, 39) : RGB(246, 248, 252));
     inputBrush = CreateSolidBrush(contrast ? GetSysColor(COLOR_WINDOW) :
         dark ? RGB(40, 44, 53) : RGB(255, 255, 255));
+
+    if (toolbarIcons) DeleteObject(toolbarIcons);
+    if (smallIcons) DeleteObject(smallIcons);
+    toolbarIcons = IconFont(hwnd, Scale(19));
+    smallIcons = IconFont(hwnd, Scale(15));
 
     NONCLIENTMETRICSW metric{sizeof(metric)};
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metric), &metric, 0, dpi);
@@ -1560,10 +1624,11 @@ void Window::DrawPaletteRow(const DRAWITEMSTRUCT& item) {
     }
     SetBkMode(dc, TRANSPARENT);
     RECT glyph{bounds.left + Scale(10), bounds.top, bounds.left + Scale(33), bounds.bottom};
-    const wchar_t* symbol = row.action == RowAction::Switch ? L"▣" :
-        row.detail.starts_with(L"History") ? L"◷" : row.label == L"Search Google" ? L"⌕" : L"↗";
-    SetTextColor(dc, detail);
-    DrawTextW(dc, symbol, -1, &glyph, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    const bool history = row.detail.starts_with(L"History");
+    const bool search = row.label == L"Search Google";
+    DrawGlyph(dc, glyph, row.action == RowAction::Switch ? Glyph::Switch :
+        history ? Glyph::History : search ? Glyph::Search : Glyph::Globe,
+        row.action == RowAction::Switch ? L'▣' : history ? L'◷' : search ? L'⌕' : L'↗', detail, true);
     RECT primary{bounds.left + Scale(40), bounds.top + Scale(5), bounds.right - Scale(14), bounds.top + Scale(25)};
     RECT secondary{primary.left, bounds.top + Scale(24), primary.right, bounds.bottom - Scale(4)};
     const UINT flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
@@ -1680,29 +1745,78 @@ static void Item(HMENU menu, UINT id, const wchar_t* label, bool checked = false
 
 void Window::Menu(HWND anchor) {
     HMENU menu = CreatePopupMenu();
-    Item(menu, NewTab, L"New tab\tCtrl+T");
-    Item(menu, NewWindow, L"New window\tCtrl+N");
-    Item(menu, Quick, L"Quick Search\tCtrl+K");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    Item(menu, History, L"History\tCtrl+H");
-    Item(menu, Downloads, L"Downloads\tCtrl+J");
-    Item(menu, Find, L"Find in page\tCtrl+F");
-    Item(menu, Print, L"Print\tCtrl+P");
+    if (!menu) return;
     HMENU zoom = CreatePopupMenu();
     Item(zoom, ZoomIn, L"Zoom in");
     Item(zoom, ZoomOut, L"Zoom out");
     Item(zoom, ZoomReset, L"Reset zoom");
-    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(zoom), L"Zoom");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    Item(menu, Settings, L"Settings");
-    Item(menu, About, L"About");
-    Item(menu, Exit, L"Exit");
+    auto surface = contrast ? nullptr : CreateSolidBrush(dark ? RGB(35, 39, 48) : RGB(250, 251, 255));
+    if (surface) {
+        MENUINFO style{sizeof(style)};
+        style.fMask = MIM_BACKGROUND;
+        style.hbrBack = surface;
+        SetMenuInfo(menu, &style);
+    }
+    UINT position = 0;
+    for (const auto& entry : OverflowItems) {
+        if (!entry.command) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        else {
+            std::wstring accessible = entry.text;
+            if (*entry.shortcut) accessible += std::wstring(L"\t") + entry.shortcut;
+            if (entry.command == ZoomReset)
+                AppendMenuW(menu, MF_POPUP | MF_STRING, reinterpret_cast<UINT_PTR>(zoom), accessible.c_str());
+            else Item(menu, entry.command, accessible.c_str());
+            if (!contrast) {
+                MENUITEMINFOW item{sizeof(item)};
+                item.fMask = MIIM_FTYPE | MIIM_DATA;
+                item.fType = MFT_OWNERDRAW;
+                item.dwItemData = reinterpret_cast<ULONG_PTR>(&entry);
+                SetMenuItemInfoW(menu, position, TRUE, &item);
+            }
+        }
+        ++position;
+    }
     RECT button{};
     GetWindowRect(anchor, &button);
-    const auto result = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTALIGN,
-        button.right, button.bottom, 0, hwnd, nullptr);
+    TPMPARAMS placement{sizeof(placement), button};
+    const auto result = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_VERTICAL,
+        button.right, button.bottom + Scale(4), hwnd, &placement);
     DestroyMenu(menu);
+    if (surface) DeleteObject(surface);
     if (result) Command(result);
+}
+
+void Window::DrawOverflowItem(const DRAWITEMSTRUCT& item) {
+    auto entry = reinterpret_cast<const OverflowItem*>(item.itemData);
+    if (!entry) return;
+    const bool selected = (item.itemState & ODS_SELECTED) != 0;
+    const auto canvas = dark ? RGB(35, 39, 48) : RGB(250, 251, 255);
+    const auto ink = dark ? RGB(242, 244, 252) : RGB(26, 30, 45);
+    const auto secondary = dark ? RGB(183, 191, 218) : RGB(75, 89, 110);
+    auto dc = item.hDC;
+    const auto old = SaveDC(dc);
+    const auto bounds = item.rcItem;
+    IntersectClipRect(dc, bounds.left, bounds.top, bounds.right, bounds.bottom);
+    SetDCBrushColor(dc, canvas);
+    FillRect(dc, &bounds, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    if (selected) {
+        SetDCBrushColor(dc, dark ? RGB(59, 63, 92) : RGB(234, 235, 249));
+        SelectObject(dc, GetStockObject(DC_BRUSH));
+        SelectObject(dc, GetStockObject(NULL_PEN));
+        RoundRect(dc, bounds.left + Scale(4), bounds.top + Scale(2), bounds.right - Scale(4),
+            bounds.bottom - Scale(2), Scale(10), Scale(10));
+    }
+    RECT icon{bounds.left + Scale(9), bounds.top, bounds.left + Scale(37), bounds.bottom};
+    DrawGlyph(dc, icon, entry->icon, entry->fallback, ink, true);
+    if (font) SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, ink);
+    RECT label{bounds.left + Scale(43), bounds.top, bounds.right - Scale(83), bounds.bottom};
+    DrawTextW(dc, entry->text, -1, &label, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    SetTextColor(dc, secondary);
+    RECT shortcut{label.right, bounds.top, bounds.right - Scale(15), bounds.bottom};
+    DrawTextW(dc, entry->shortcut, -1, &shortcut, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (old) RestoreDC(dc, old);
 }
 
 void Window::Configuration() {
@@ -1974,7 +2088,7 @@ void Window::Command(int action) {
     case ClearData: Clear(); break;
     case DefaultApps: ShellExecuteW(hwnd, L"open", L"ms-settings:defaultapps", nullptr, nullptr, SW_SHOWNORMAL); break;
     case About:
-        MessageBoxW(hwnd, (std::wstring(BROWSER_NAME) + L" 0.3.0\nWebView2 Runtime " +
+        MessageBoxW(hwnd, (std::wstring(BROWSER_NAME) + L" 0.4.0\nWebView2 Runtime " +
             (app.runtimeVersion.empty() ? L"unavailable" : app.runtimeVersion)).c_str(),
             BROWSER_NAME, MB_OK | MB_ICONINFORMATION);
         break;
@@ -2124,43 +2238,33 @@ void Window::DrawConnectionStatus(const DRAWITEMSTRUCT& item) {
     DrawTextW(item.hDC, label, -1, &bounds, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 }
 
+void Window::DrawGlyph(HDC dc, RECT bounds, wchar_t glyph, wchar_t fallback, COLORREF color, bool small) {
+    auto icons = small ? smallIcons : toolbarIcons;
+    auto chosen = icons ? icons : font;
+    auto previous = chosen ? SelectObject(dc, chosen) : nullptr;
+    const auto textColor = SetTextColor(dc, color);
+    const auto backgroundMode = SetBkMode(dc, TRANSPARENT);
+    const wchar_t symbol = icons ? glyph : fallback;
+    DrawTextW(dc, &symbol, 1, &bounds, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SetBkMode(dc, backgroundMode);
+    SetTextColor(dc, textColor);
+    if (previous) SelectObject(dc, previous);
+}
+
 void Window::DrawChromeIcon(HDC dc, const RECT& bounds, UINT id, COLORREF color) {
-    const int x = (bounds.left + bounds.right) / 2;
-    const int y = (bounds.top + bounds.bottom) / 2;
-    auto pen = CreatePen(PS_SOLID, Scale(2), color);
-    if (!pen) return;
-    const auto previous = SelectObject(dc, pen);
-    auto stroke = [&](std::initializer_list<POINT> points) {
-        auto first = points.begin();
-        MoveToEx(dc, x + Scale(first->x), y + Scale(first->y), nullptr);
-        for (auto next = first + 1; next != points.end(); ++next)
-            LineTo(dc, x + Scale(next->x), y + Scale(next->y));
-    };
-    if (id == Back || id == Forward) {
-        const int direction = id == Back ? -1 : 1;
-        stroke({{-9 * direction, 0}, {9 * direction, 0}});
-        stroke({{2 * direction, -7}, {9 * direction, 0}, {2 * direction, 7}});
-    } else if (id == More) {
-        auto brush = SelectObject(dc, GetStockObject(DC_BRUSH));
-        auto noPen = SelectObject(dc, GetStockObject(NULL_PEN));
-        SetDCBrushColor(dc, color);
-        for (int dot : {-7, 0, 7})
-            Ellipse(dc, x + Scale(dot - 2), y - Scale(2), x + Scale(dot + 2), y + Scale(2));
-        SelectObject(dc, noPen);
-        SelectObject(dc, brush);
-    } else if (id == NewTab) {
-        stroke({{-7, 0}, {8, 0}});
-        stroke({{0, -7}, {0, 8}});
-    } else if (Current() && Current()->loading) {
-        stroke({{-6, -6}, {7, 7}});
-        stroke({{6, -6}, {-7, 7}});
-    } else {
-        Arc(dc, x - Scale(9), y - Scale(9), x + Scale(10), y + Scale(10),
-            x + Scale(8), y - Scale(4), x + Scale(8), y + Scale(1));
-        stroke({{9, -9}, {9, -3}, {3, -3}});
+    switch (id) {
+    case Back: DrawGlyph(dc, bounds, Glyph::Back, L'←', color); break;
+    case Forward: DrawGlyph(dc, bounds, Glyph::Forward, L'→', color); break;
+    case Reload:
+        if (Current() && Current()->loading) DrawGlyph(dc, bounds, Glyph::Stop, L'×', color);
+        else DrawGlyph(dc, bounds, Glyph::Refresh, L'↻', color);
+        break;
+    case More: DrawGlyph(dc, bounds, Glyph::More, L'⋯', color); break;
+    case NewTab: DrawGlyph(dc, bounds, Glyph::Add, L'+', color); break;
+    case ScrollLeft: DrawGlyph(dc, bounds, Glyph::Left, L'‹', color, true); break;
+    case ScrollRight: DrawGlyph(dc, bounds, Glyph::Right, L'›', color, true); break;
+    case TabCloseButton: DrawGlyph(dc, bounds, Glyph::Close, L'×', color, true); break;
     }
-    SelectObject(dc, previous);
-    DeleteObject(pen);
 }
 
 int Window::TopResizeBorder() const {
@@ -2284,8 +2388,19 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         SetBkColor(dc, surface);
         return reinterpret_cast<LRESULT>(inputBrush ? inputBrush : GetSysColorBrush(COLOR_WINDOW));
     }
+    case WM_MEASUREITEM: {
+        auto item = reinterpret_cast<MEASUREITEMSTRUCT*>(lparam);
+        if (!item || item->CtlType != ODT_MENU || !item->itemData) break;
+        item->itemWidth = Scale(224);
+        item->itemHeight = Scale(std::max(33, chromeTextHeight * 96 / static_cast<int>(dpi) + 12));
+        return TRUE;
+    }
     case WM_DRAWITEM: {
         auto item = reinterpret_cast<DRAWITEMSTRUCT*>(lparam);
+        if (item && item->CtlType == ODT_MENU && item->itemData) {
+            DrawOverflowItem(*item);
+            return TRUE;
+        }
         if (item && item->hwndItem == identity) {
             DrawConnectionStatus(*item);
             return TRUE;
@@ -2302,6 +2417,8 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
             item->CtlID == Reload || item->CtlID == More;
         auto dc = item->hDC;
         auto bounds = item->rcItem;
+        const auto savedDc = SaveDC(dc);
+        IntersectClipRect(dc, bounds.left, bounds.top, bounds.right, bounds.bottom);
         const auto base = contrast ? GetSysColor(COLOR_BTNFACE) : dark ?
             (navigation ? RGB(30, 33, 39) : RGB(25, 28, 34)) :
             (navigation ? RGB(246, 248, 252) : RGB(237, 241, 247));
@@ -2334,12 +2451,10 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         UINT flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
         switch (item->CtlID) {
         case Back: case Forward: case Reload: case More: case NewTab:
+        case ScrollLeft: case ScrollRight: case TabCloseButton:
             DrawChromeIcon(dc, bounds, item->CtlID, iconInk);
             label.clear();
             break;
-        case ScrollLeft: label = L"‹"; break;
-        case ScrollRight: label = L"›"; break;
-        case TabCloseButton: label = L"×"; break;
         case TabButton:
             bounds.left += Scale(7);
             flags = (flags & ~DT_CENTER) | DT_LEFT;
@@ -2365,6 +2480,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
             InflateRect(&focus, -2, -2);
             DrawFocusRect(item->hDC, &focus);
         }
+        if (savedDc) RestoreDC(dc, savedDc);
         return TRUE;
     }
     case WM_COMMAND: {
@@ -2484,6 +2600,8 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         tabs.clear();
         target.Reset();
         if (font) DeleteObject(font);
+        if (toolbarIcons) DeleteObject(toolbarIcons);
+        if (smallIcons) DeleteObject(smallIcons);
         if (background) DeleteObject(background);
         if (inputBrush) DeleteObject(inputBrush);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -2533,12 +2651,10 @@ LRESULT CALLBACK Window::PopupProcedure(HWND handle, UINT message, WPARAM wparam
             const auto pen = SelectObject(dc, GetStockObject(DC_PEN));
             RoundRect(dc, window->Scale(12), window->Scale(11), rect.right - window->Scale(12),
                 window->Scale(52), window->Scale(12), window->Scale(12));
-            SelectObject(dc, GetStockObject(NULL_BRUSH));
-            Ellipse(dc, window->Scale(24), window->Scale(25), window->Scale(34), window->Scale(35));
-            MoveToEx(dc, window->Scale(32), window->Scale(33), nullptr);
-            LineTo(dc, window->Scale(37), window->Scale(38));
             SelectObject(dc, pen);
             SelectObject(dc, brush);
+            RECT icon{window->Scale(16), window->Scale(11), window->Scale(44), window->Scale(52)};
+            window->DrawGlyph(dc, icon, Glyph::Search, L'⌕', outline, true);
         }
         if (window->mode == PaletteMode::Search && !window->rows.empty()) {
             SetBkMode(dc, TRANSPARENT);

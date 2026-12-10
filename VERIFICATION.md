@@ -1,4 +1,4 @@
-# Veylune 0.3.0
+# Veylune 0.4.0
 
 Quick Search remains available through Ctrl+K inside Veylune. It has native two-line suggestions with action indicators, keyboard and pointer selection, and a subtle opening animation. Windows accessibility settings control motion. The popup requests the Windows 11 acrylic system backdrop in dark mode when transparency and composition are available. Light mode and high contrast use solid surfaces.
 
