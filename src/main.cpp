@@ -301,6 +301,7 @@ public:
     void Clear();
     void Command(int);
     int Shortcut(UINT) const;
+    void ConfigurePaletteBackdrop();
     void OpenPalette(PaletteMode);
     void ClosePalette(bool restoreFocus = true);
     void BuildRows();
@@ -622,6 +623,10 @@ void Window::Theme() {
             break;
         }
     }
+    if (palette && mode != PaletteMode::Address)
+        SendMessageW(query, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    if (results) SendMessageW(results, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    ConfigurePaletteBackdrop();
     InvalidateRect(hwnd, nullptr, TRUE);
 }
 
@@ -675,9 +680,9 @@ void Window::Layout(bool reveal) {
 
     const int leftEdge = side + navWidth * 3 + 2 * navGap + Scale(13);
     const int rightEdge = width - side - navWidth - Scale(13);
-    const int preferredHalf = std::min({Scale(320), width / 2 - leftEdge, rightEdge - width / 2});
-    const int fieldWidth = preferredHalf >= Scale(117) ? preferredHalf * 2 :
-        std::max(0, std::min(Scale(640), rightEdge - leftEdge));
+    const int centeredWidth = std::max(0, 2 * std::min(width / 2 - leftEdge, rightEdge - width / 2));
+    const int availableWidth = std::max(0, rightEdge - leftEdge);
+    const int fieldWidth = std::min({std::max(Scale(240), centeredWidth), availableWidth, Scale(640)});
     const int fieldX = std::clamp((width - fieldWidth) / 2, leftEdge,
         std::max(leftEdge, rightEdge - fieldWidth));
     const int fieldY = Scale(Strip + 5);
@@ -1280,6 +1285,32 @@ void Window::StartDownload(ICoreWebView2DownloadStartingEventArgs* args) {
     if (palette && mode == PaletteMode::Downloads) BuildRows();
 }
 
+void Window::ConfigurePaletteBackdrop() {
+    if (!palette) return;
+    const BOOL darkCaption = dark;
+    DwmSetWindowAttribute(palette, 20, &darkCaption, sizeof(darkCaption));
+    glass = false;
+    if (mode == PaletteMode::Search && dark && !contrast) {
+        const int acrylic = 3;
+        const MARGINS margins{-1, -1, -1, -1};
+        BOOL composition{};
+        DWORD transparency = 1, size = sizeof(transparency);
+        RegGetValueW(HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &transparency, &size);
+        glass = transparency && SUCCEEDED(DwmIsCompositionEnabled(&composition)) && composition &&
+            SUCCEEDED(DwmSetWindowAttribute(palette, DWMWA_SYSTEMBACKDROP_TYPE, &acrylic, sizeof(acrylic))) &&
+            SUCCEEDED(DwmExtendFrameIntoClientArea(palette, &margins));
+    }
+    if (!glass) {
+        const int solid = 1;
+        const MARGINS margins{};
+        DwmSetWindowAttribute(palette, DWMWA_SYSTEMBACKDROP_TYPE, &solid, sizeof(solid));
+        DwmExtendFrameIntoClientArea(palette, &margins);
+    }
+    RedrawWindow(palette, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
 void Window::OpenPalette(PaletteMode selected) {
     if (palette) ClosePalette(false);
     mode = selected;
@@ -1294,23 +1325,9 @@ void Window::OpenPalette(PaletteMode selected) {
         WS_POPUP | WS_BORDER | WS_CLIPCHILDREN, 0, 0, 0, 0, hwnd, nullptr, app.module, this);
     if (!popup) return;
     palette = popup;
-    const BOOL darkCaption = dark;
-    DwmSetWindowAttribute(palette, 20, &darkCaption, sizeof(darkCaption));
     const int rounded = 2;
     DwmSetWindowAttribute(palette, DWMWA_WINDOW_CORNER_PREFERENCE, &rounded, sizeof(rounded));
-    glass = false;
-    if (mode == PaletteMode::Search && dark && !contrast) {
-        const int acrylic = 3;
-        const MARGINS margins{-1, -1, -1, -1};
-        BOOL composition{};
-        DWORD transparency = 1, size = sizeof(transparency);
-        RegGetValueW(HKEY_CURRENT_USER,
-            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-            L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &transparency, &size);
-        glass = transparency && SUCCEEDED(DwmIsCompositionEnabled(&composition)) && composition &&
-            SUCCEEDED(DwmSetWindowAttribute(palette, DWMWA_SYSTEMBACKDROP_TYPE, &acrylic, sizeof(acrylic))) &&
-            SUCCEEDED(DwmExtendFrameIntoClientArea(palette, &margins));
-    }
+    ConfigurePaletteBackdrop();
     query = anchored ? address : Control(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP, PaletteInput, palette);
     if (!anchored) {
         SetWindowTheme(query, L"", L"");

@@ -21,8 +21,10 @@ jobs:
         run: ./scripts/smoke.ps1 -PaletteCapture (Join-Path $PWD "build/palette.png")
       - uses: actions/upload-artifact@v4
         with:
-          name: Quick-Search-CI-capture
-          path: build/palette.png
+          name: Veylune-CI-captures
+          path: |
+            build/palette.png
+            build/toolbar.png
           if-no-files-found: ignore
       - name: Measure repeated startup
         shell: pwsh

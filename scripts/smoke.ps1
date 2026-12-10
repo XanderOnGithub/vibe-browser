@@ -9,6 +9,10 @@ public static class BrowserTest {
     public struct Rect { public int left, top, right, bottom; }
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr window, out Rect bounds);
+    [DllImport("user32.dll")]
+    public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    public static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr FindWindow(string className, string title);
     public static IntPtr MainWindow() { return FindWindow("VibeBrowser.Window", null); }
@@ -34,6 +38,25 @@ function Wait-For([string]$Description, [scriptblock]$Condition, [int]$Seconds =
         Start-Sleep -Milliseconds 200
     } while ([DateTime]::UtcNow -lt $deadline)
     throw "Timed out waiting for $Description"
+}
+
+function Get-Bounds([IntPtr]$Handle) {
+    $rect = [BrowserTest+Rect]::new()
+    if (![BrowserTest]::GetWindowRect($Handle, [ref]$rect)) { throw "Window bounds unavailable" }
+    $rect
+}
+
+function Save-Capture($Bounds, [string]$Path, [int]$Height = 0) {
+    Add-Type -AssemblyName System.Drawing
+    Start-Sleep -Milliseconds 180
+    if (!$Height) { $Height = $Bounds.bottom - $Bounds.top }
+    $image = [Drawing.Bitmap]::new($Bounds.right - $Bounds.left, $Height)
+    try {
+        $graphics = [Drawing.Graphics]::FromImage($image)
+        try { $graphics.CopyFromScreen($Bounds.left, $Bounds.top, 0, 0, $image.Size) }
+        finally { $graphics.Dispose() }
+        $image.Save($Path, [Drawing.Imaging.ImageFormat]::Png)
+    } finally { $image.Dispose() }
 }
 
 $listener = [net.sockets.TcpListener]::new([net.IPAddress]::Loopback, 0)
@@ -92,6 +115,36 @@ try {
         $app.Refresh()
         $app.MainWindowTitle -like 'Vibe Smoke Fixture Two*'
     } | Out-Null
+    if ($PaletteCapture) {
+        # Explicit Light mode exercises app colors independent of the Windows preference.
+        [BrowserTest]::SendCommand($window, 0x0111, [IntPtr]131, [IntPtr]::Zero) | Out-Null
+        $address = [BrowserTest]::GetDlgItem($window, 103)
+        $refresh = [BrowserTest]::GetDlgItem($window, 102)
+        $menu = [BrowserTest]::GetDlgItem($window, 104)
+        $dpiScale = [BrowserTest]::GetDpiForWindow($window) / 96
+        foreach ($width in 460, 1050) {
+            $pixels = [int]($width * $dpiScale)
+            if (![BrowserTest]::SetWindowPos($window, [IntPtr]::Zero, 30, 30, $pixels, 470, 0x14)) {
+                throw "Could not resize the Veylune window"
+            }
+            $w = Get-Bounds $window
+            $editBounds = Get-Bounds $address
+            $backGroup = Get-Bounds $refresh
+            $moreBounds = Get-Bounds $menu
+            if ($editBounds.left -le $backGroup.right -or $editBounds.right -ge $moreBounds.left) {
+                throw "Navigation controls overlap the address field at $width DIP"
+            }
+            $editWidth = ($editBounds.right - $editBounds.left) / $dpiScale
+            if ($editWidth -lt 100 -or $editWidth -gt 640) { throw "Invalid address width $editWidth DIP" }
+            # HTTP shows a badge to the left of the editable text, so allow its center offset.
+            if ($width -eq 1050 -and [Math]::Abs(($editBounds.left + $editBounds.right - $w.left - $w.right) / 2) -gt 45 * $dpiScale) {
+                throw 'The wide address field is not centered'
+            }
+        }
+        try { Save-Capture (Get-Bounds $window) (Join-Path (Split-Path $PaletteCapture) 'toolbar.png') ([int](125 * $dpiScale)) }
+        catch { Write-Warning "Toolbar capture unavailable: $_" }
+        Write-Host 'Centered address layout and narrow toolbar spacing passed.'
+    }
     # Invoke the same WM_COMMAND as the Quick Search menu item.
     [BrowserTest]::PostMessage($window, 0x0111, [IntPtr]107, [IntPtr]::Zero) | Out-Null
     $palette = Wait-For 'native Quick Search popup' {
@@ -102,19 +155,8 @@ try {
     if ($edit -eq [IntPtr]::Zero) { throw 'Quick Search input is missing' }
     [BrowserTest]::SendMessage($edit, 0x000c, [IntPtr]::Zero, 'Vibe Smoke Fixture One') | Out-Null
     if ($PaletteCapture) {
-        try {
-            Add-Type -AssemblyName System.Drawing
-            Start-Sleep -Milliseconds 180
-            $bounds = [BrowserTest+Rect]::new()
-            if (![BrowserTest]::GetWindowRect($palette, [ref]$bounds)) { throw 'Palette bounds unavailable' }
-            $image = [Drawing.Bitmap]::new($bounds.right - $bounds.left, $bounds.bottom - $bounds.top)
-            try {
-                $graphics = [Drawing.Graphics]::FromImage($image)
-                try { $graphics.CopyFromScreen($bounds.left, $bounds.top, 0, 0, $image.Size) }
-                finally { $graphics.Dispose() }
-                $image.Save($PaletteCapture, [Drawing.Imaging.ImageFormat]::Png)
-            } finally { $image.Dispose() }
-        } catch { Write-Warning "Palette capture unavailable: $_" }
+        try { Save-Capture (Get-Bounds $palette) $PaletteCapture }
+        catch { Write-Warning "Palette capture unavailable: $_" }
     }
     [BrowserTest]::PostMessage($edit, 0x0100, [IntPtr]13, [IntPtr]::Zero) | Out-Null
     Wait-For 'Quick Search switching to the existing tab' {
