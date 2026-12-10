@@ -3,6 +3,7 @@
 #include <windowsx.h>
 #include <commctrl.h>
 #include <imm.h>
+#include <uxtheme.h>
 #include <dwmapi.h>
 #include <d2d1.h>
 #include <dwrite.h>
@@ -41,7 +42,7 @@ constexpr UINT DeferredMessage = WM_APP + 7;
 constexpr UINT RecoverMessage = WM_APP + 8;
 constexpr UINT_PTR SaveTimer = 1;
 constexpr UINT_PTR SleepTimer = 2;
-constexpr int Strip = 34, Toolbar = 38;
+constexpr int Strip = 34, Toolbar = 46;
 constexpr int MaxTabs = 150;
 constexpr DWORD InstanceMagic = 0x56494245;
 
@@ -264,6 +265,7 @@ public:
     WINDOWPLACEMENT normalPlacement{sizeof(WINDOWPLACEMENT)};
     DWORD normalStyle{};
     int chromeHeight{};
+    RECT addressField{};
     std::wstring findText;
     uint64_t latestFind{};
     bool menuActive{};
@@ -277,6 +279,7 @@ public:
     void Theme();
     void Layout(bool reveal = true);
     void Paint();
+    void DrawChromeIcon(HDC, const RECT&, UINT, COLORREF);
     int Scale(int dip) const { return MulDiv(dip, static_cast<int>(dpi), 96); }
     Tab* Current() const { return active < tabs.size() ? tabs[active].get() : nullptr; }
     Tab* Lookup(UINT_PTR id) const;
@@ -588,9 +591,9 @@ void Window::Theme() {
     if (background) DeleteObject(background);
     if (inputBrush) DeleteObject(inputBrush);
     background = CreateSolidBrush(contrast ? GetSysColor(COLOR_WINDOW) :
-        dark ? RGB(28, 28, 28) : RGB(248, 248, 248));
+        dark ? RGB(30, 33, 39) : RGB(246, 248, 252));
     inputBrush = CreateSolidBrush(contrast ? GetSysColor(COLOR_WINDOW) :
-        dark ? RGB(40, 40, 40) : RGB(255, 255, 255));
+        dark ? RGB(40, 44, 53) : RGB(255, 255, 255));
 
     NONCLIENTMETRICSW metric{sizeof(metric)};
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metric), &metric, 0, dpi);
@@ -634,7 +637,7 @@ void Window::Layout(bool reveal) {
             SWP_NOACTIVATE | SWP_NOZORDER | (show && visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     };
     const int gap = Scale(5), button = Scale(32), row = Scale(28);
-    const int stripY = Scale(3), barY = Scale(38);
+    const int stripY = Scale(3);
     const int usable = std::max(Scale(54), width - 3 * button - gap * 2);
     const int minTab = Scale(52);
     const int count = static_cast<int>(tabs.size());
@@ -664,16 +667,36 @@ void Window::Layout(bool reveal) {
     place(right, x, stripY, button, row, overflow);
     if (overflow) x += button;
     place(plus, x, stripY, button, row);
-    place(back, gap, barY, button, row);
-    place(forward, gap + button, barY, button, row);
-    place(reload, gap + button * 2, barY, button, row);
-    const int addressStart = gap * 2 + button * 3;
+    const int navWidth = Scale(40), navGap = Scale(3), side = Scale(10);
+    const int navY = Scale(Strip + 4), navHeight = Scale(38);
+    place(back, side, navY, navWidth, navHeight);
+    place(forward, side + navWidth + navGap, navY, navWidth, navHeight);
+    place(reload, side + 2 * (navWidth + navGap), navY, navWidth, navHeight);
+    place(more, width - side - navWidth, navY, navWidth, navHeight);
+
+    const int leftEdge = side + navWidth * 3 + 2 * navGap + Scale(13);
+    const int rightEdge = width - side - navWidth - Scale(13);
+    const int preferredHalf = std::min({Scale(320), width / 2 - leftEdge, rightEdge - width / 2});
+    const int fieldWidth = preferredHalf >= Scale(117) ? preferredHalf * 2 :
+        std::max(0, std::min(Scale(640), rightEdge - leftEdge));
+    const int fieldX = std::clamp((width - fieldWidth) / 2, leftEdge,
+        std::max(leftEdge, rightEdge - fieldWidth));
+    const int fieldY = Scale(Strip + 5);
+    addressField = {fieldX, fieldY, fieldX + fieldWidth, fieldY + Scale(36)};
     const bool insecure = Current() && Current()->url.starts_with(L"http://");
-    const int securityWidth = insecure ? Scale(81) : 0;
-    place(identity, addressStart + gap, barY + Scale(6), securityWidth, row, insecure && (!textFormat || contrast));
-    place(address, addressStart + securityWidth + gap, barY + Scale(4),
-        width - addressStart - securityWidth - button - gap * 3, Scale(23));
-    place(more, width - gap - button, barY, button, row);
+    const int securityWidth = insecure ? Scale(73) : 0;
+    RECT editBounds{0, 0, 1, 1};
+    HDC editDc = GetDC(hwnd);
+    if (editDc) {
+        auto original = SelectObject(editDc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
+        DrawTextW(editDc, L"Address", -1, &editBounds, DT_CALCRECT | DT_SINGLELINE);
+        SelectObject(editDc, original);
+        ReleaseDC(hwnd, editDc);
+    }
+    const int textHeight = std::clamp(static_cast<int>(editBounds.bottom), Scale(16), Scale(30));
+    const int textY = fieldY + (Scale(36) - textHeight) / 2;
+    place(identity, fieldX + Scale(12), textY, securityWidth, textHeight, insecure);
+    place(address, fieldX + securityWidth + Scale(12), textY, fieldWidth - securityWidth - Scale(24), textHeight);
 
     const bool bad = app.runtimeFailed || (Current() && Current()->failed);
     SetWindowPos(status, HWND_TOP, gap, chromeHeight + gap, std::max(0, width - 2 * gap), Scale(36),
@@ -700,8 +723,8 @@ void Window::Paint() {
         if (target) {
             target->Resize(D2D1::SizeU(rect.right, rect.bottom));
             const auto top = contrast ? D2D1::ColorF(static_cast<UINT32>(0)) :
-                D2D1::ColorF(static_cast<UINT32>(dark ? 0x171717 : 0xF3F3F3));
-            const auto bar = D2D1::ColorF(static_cast<UINT32>(dark ? 0x1C1C1C : 0xF8F8F8));
+                D2D1::ColorF(static_cast<UINT32>(dark ? 0x191C22 : 0xEDF1F7));
+            const auto bar = D2D1::ColorF(static_cast<UINT32>(dark ? 0x1E2127 : 0xF6F8FC));
             ComPtr<ID2D1SolidColorBrush> brush;
             if (!contrast && SUCCEEDED(target->CreateSolidColorBrush(top, &brush))) {
                 target->BeginDraw();
@@ -709,22 +732,15 @@ void Window::Paint() {
                 brush->SetColor(bar);
                 target->FillRectangle(D2D1::RectF(0, static_cast<float>(Scale(Strip)),
                     static_cast<float>(rect.right), static_cast<float>(chromeHeight)), brush.Get());
-                brush->SetColor(D2D1::ColorF(static_cast<UINT32>(dark ? 0x282828 : 0xFFFFFF)));
-                const float leftEdge = static_cast<float>(Scale(106));
-                const float rightEdge = static_cast<float>(rect.right - Scale(42));
-                auto field = D2D1::RectF(leftEdge, static_cast<float>(Scale(39)),
-                    std::max(leftEdge, rightEdge), static_cast<float>(Scale(66)));
-                target->FillRoundedRectangle(D2D1::RoundedRect(field, static_cast<float>(Scale(5)),
-                    static_cast<float>(Scale(5))), brush.Get());
-
-                if (Current() && Current()->url.starts_with(L"http://") && textFormat) {
-                    constexpr wchar_t insecure[] = L"Not secure";
-                    auto label = field;
-                    label.left += static_cast<float>(Scale(8));
-                    label.right = label.left + static_cast<float>(Scale(75));
-                    brush->SetColor(D2D1::ColorF(static_cast<UINT32>(dark ? 0xF2F2F2 : 0x202020)));
-                    target->DrawText(insecure, ARRAYSIZE(insecure) - 1, textFormat.Get(), label, brush.Get());
-                }
+                brush->SetColor(D2D1::ColorF(static_cast<UINT32>(dark ? 0x282C35 : 0xFFFFFF)));
+                const auto field = D2D1::RoundedRect(D2D1::RectF(static_cast<float>(addressField.left),
+                    static_cast<float>(addressField.top), static_cast<float>(addressField.right),
+                    static_cast<float>(addressField.bottom)), static_cast<float>(Scale(12)), static_cast<float>(Scale(12)));
+                target->FillRoundedRectangle(field, brush.Get());
+                const bool focused = GetFocus() == address;
+                brush->SetColor(D2D1::ColorF(static_cast<UINT32>(focused ?
+                    (dark ? 0x89A9E0 : 0x547ABD) : (dark ? 0x3F4858 : 0xD6DEEA))));
+                target->DrawRoundedRectangle(field, brush.Get(), focused ? static_cast<float>(Scale(2)) : 1.0f);
                 brush->SetColor(D2D1::ColorF(static_cast<UINT32>(dark ? 0x343434 : 0xDEDEDE)));
                 const float line = static_cast<float>(chromeHeight) - 0.5f;
                 target->DrawLine(D2D1::Point2F(0, line), D2D1::Point2F(static_cast<float>(rect.right), line),
@@ -1292,7 +1308,7 @@ void Window::OpenPalette(PaletteMode selected) {
     const int rounded = 2;
     DwmSetWindowAttribute(palette, DWMWA_WINDOW_CORNER_PREFERENCE, &rounded, sizeof(rounded));
     glass = false;
-    if (mode == PaletteMode::Search && !contrast) {
+    if (mode == PaletteMode::Search && dark && !contrast) {
         const int acrylic = 3;
         const MARGINS margins{-1, -1, -1, -1};
         BOOL composition{};
@@ -1306,6 +1322,7 @@ void Window::OpenPalette(PaletteMode selected) {
     }
     query = anchored ? address : Control(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP, PaletteInput, palette);
     if (!anchored) {
+        SetWindowTheme(query, L"", L"");
         SendMessageW(query, EM_SETLIMITTEXT, 32768, 0);
         SendMessageW(query, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(
             selected == PaletteMode::History ? L"Filter history" : selected == PaletteMode::Find ?
@@ -1930,7 +1947,7 @@ void Window::Command(int action) {
     case ClearData: Clear(); break;
     case DefaultApps: ShellExecuteW(hwnd, L"open", L"ms-settings:defaultapps", nullptr, nullptr, SW_SHOWNORMAL); break;
     case About:
-        MessageBoxW(hwnd, (std::wstring(BROWSER_NAME) + L" 0.2.0\nWebView2 Runtime " +
+        MessageBoxW(hwnd, (std::wstring(BROWSER_NAME) + L" 0.2.1\nWebView2 Runtime " +
             (app.runtimeVersion.empty() ? L"unavailable" : app.runtimeVersion)).c_str(),
             BROWSER_NAME, MB_OK | MB_ICONINFORMATION);
         break;
@@ -2051,6 +2068,45 @@ LRESULT CALLBACK Window::ChromeControl(HWND child, UINT message, WPARAM wparam, 
     return DefSubclassProc(child, message, wparam, lparam);
 }
 
+void Window::DrawChromeIcon(HDC dc, const RECT& bounds, UINT id, COLORREF color) {
+    const int x = (bounds.left + bounds.right) / 2;
+    const int y = (bounds.top + bounds.bottom) / 2;
+    auto pen = CreatePen(PS_SOLID, Scale(2), color);
+    if (!pen) return;
+    const auto previous = SelectObject(dc, pen);
+    auto stroke = [&](std::initializer_list<POINT> points) {
+        auto first = points.begin();
+        MoveToEx(dc, x + Scale(first->x), y + Scale(first->y), nullptr);
+        for (auto next = first + 1; next != points.end(); ++next)
+            LineTo(dc, x + Scale(next->x), y + Scale(next->y));
+    };
+    if (id == Back || id == Forward) {
+        const int direction = id == Back ? -1 : 1;
+        stroke({{-9 * direction, 0}, {9 * direction, 0}});
+        stroke({{2 * direction, -7}, {9 * direction, 0}, {2 * direction, 7}});
+    } else if (id == More) {
+        auto brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+        auto noPen = SelectObject(dc, GetStockObject(NULL_PEN));
+        SetDCBrushColor(dc, color);
+        for (int dot : {-7, 0, 7})
+            Ellipse(dc, x + Scale(dot - 2), y - Scale(2), x + Scale(dot + 2), y + Scale(2));
+        SelectObject(dc, noPen);
+        SelectObject(dc, brush);
+    } else if (id == NewTab) {
+        stroke({{-7, 0}, {8, 0}});
+        stroke({{0, -7}, {0, 8}});
+    } else if (Current() && Current()->loading) {
+        stroke({{-6, -6}, {7, 7}});
+        stroke({{6, -6}, {-7, 7}});
+    } else {
+        Arc(dc, x - Scale(9), y - Scale(9), x + Scale(10), y + Scale(10),
+            x + Scale(8), y - Scale(4), x + Scale(8), y + Scale(1));
+        stroke({{9, -9}, {9, -3}, {3, -3}});
+    }
+    SelectObject(dc, previous);
+    DeleteObject(pen);
+}
+
 LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
     case WM_CREATE: {
@@ -2060,6 +2116,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         forward = Button(*this, L"Forward", Forward);
         reload = Button(*this, L"Reload", Reload);
         address = Control(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP, Address);
+        SetWindowTheme(address, L"", L"");
         SendMessageW(address, EM_SETLIMITTEXT, 32768, 0);
         SendMessageW(address, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"Search or enter a URL"));
         identity = Control(WC_STATICW, L"Not secure", SS_LEFTNOWORDWRAP, 0);
@@ -2104,7 +2161,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_CTLCOLOREDIT: case WM_CTLCOLORSTATIC: case WM_CTLCOLORLISTBOX: {
         auto dc = reinterpret_cast<HDC>(wparam);
         const auto surface = contrast ? GetSysColor(COLOR_WINDOW) :
-            dark ? RGB(40, 40, 40) : RGB(255, 255, 255);
+            dark ? RGB(40, 44, 53) : RGB(255, 255, 255);
         SetTextColor(dc, contrast ? GetSysColor(COLOR_WINDOWTEXT) : dark ? RGB(242, 242, 242) : RGB(32, 32, 32));
         SetBkColor(dc, surface);
         return reinterpret_cast<LRESULT>(inputBrush ? inputBrush : GetSysColorBrush(COLOR_WINDOW));
@@ -2118,24 +2175,46 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         const bool selected = isTab && Current() && id == Current()->id;
         const bool hover = GetPropW(child, L"VibeHover") != nullptr;
         const bool press = (item->itemState & ODS_SELECTED) != 0;
-        const auto surface = contrast ? GetSysColor(selected || press ? COLOR_HIGHLIGHT : COLOR_BTNFACE) :
-            dark ? (hover || press ? RGB(53, 53, 53) : selected ? RGB(42, 42, 42) : RGB(28, 28, 28)) :
-                (hover || press ? RGB(229, 229, 229) : selected ? RGB(255, 255, 255) : RGB(248, 248, 248));
-        SetDCBrushColor(item->hDC, surface);
-        FillRect(item->hDC, &item->rcItem, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        const bool disabled = (item->itemState & ODS_DISABLED) != 0;
+        const bool navigation = item->CtlID == Back || item->CtlID == Forward ||
+            item->CtlID == Reload || item->CtlID == More;
+        auto dc = item->hDC;
+        auto bounds = item->rcItem;
+        const auto base = contrast ? GetSysColor(COLOR_BTNFACE) : dark ?
+            (navigation ? RGB(30, 33, 39) : RGB(25, 28, 34)) :
+            (navigation ? RGB(246, 248, 252) : RGB(237, 241, 247));
+        SetDCBrushColor(dc, base);
+        FillRect(dc, &bounds, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        if (selected || press || (hover && !disabled)) {
+            const auto surface = contrast ? GetSysColor(selected || press ? COLOR_HIGHLIGHT : COLOR_BTNFACE) :
+                dark ? (press ? RGB(63, 74, 91) : hover ? RGB(49, 57, 70) : RGB(39, 45, 55)) :
+                    (press ? RGB(209, 224, 250) : hover ? RGB(225, 233, 247) : RGB(255, 255, 255));
+            SetDCBrushColor(dc, surface);
+            auto brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+            auto pen = SelectObject(dc, GetStockObject(NULL_PEN));
+            if (selected && !contrast) {
+                // Each native button owns half of the joined tab surface.
+                RoundRect(dc, bounds.left - (item->CtlID == TabCloseButton ? Scale(9) : 0), bounds.top,
+                    bounds.right + (item->CtlID == TabButton ? Scale(9) : 0), bounds.bottom, Scale(12), Scale(12));
+            } else if (contrast) FillRect(dc, &bounds, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            else RoundRect(dc, bounds.left + Scale(2), bounds.top + Scale(2), bounds.right - Scale(2),
+                bounds.bottom - Scale(2), Scale(13), Scale(13));
+            SelectObject(dc, pen);
+            SelectObject(dc, brush);
+        }
         const auto ink = contrast ? GetSysColor(selected || press ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT) :
             dark ? RGB(242, 242, 242) : RGB(32, 32, 32);
-        SetTextColor(item->hDC, item->itemState & ODS_DISABLED ? GetSysColor(COLOR_GRAYTEXT) : ink);
+        const auto iconInk = disabled ? (contrast ? GetSysColor(COLOR_GRAYTEXT) :
+            dark ? RGB(132, 145, 166) : RGB(121, 134, 154)) : ink;
+        SetTextColor(item->hDC, iconInk);
         SetBkMode(item->hDC, TRANSPARENT);
         auto label = ReadText(child);
-        auto bounds = item->rcItem;
         UINT flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
         switch (item->CtlID) {
-        case Back: label = L"‹"; break;
-        case Forward: label = L"›"; break;
-        case Reload: label = Current() && Current()->loading ? L"×" : L"↻"; break;
-        case More: label = L"⋯"; break;
-        case NewTab: label = L"+"; break;
+        case Back: case Forward: case Reload: case More: case NewTab:
+            DrawChromeIcon(dc, bounds, item->CtlID, iconInk);
+            label.clear();
+            break;
         case ScrollLeft: label = L"‹"; break;
         case ScrollRight: label = L"›"; break;
         case TabCloseButton: label = L"×"; break;
@@ -2173,6 +2252,8 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
             editing = true;
             AddressSuggestions();
         }
+        if (id == Address && (notification == EN_SETFOCUS || notification == EN_KILLFOCUS))
+            InvalidateRect(hwnd, &addressField, FALSE);
         if (id == Address && notification == EN_KILLFOCUS) {
             if (palette && mode == PaletteMode::Address) ClosePalette(false);
             editing = false;
@@ -2321,7 +2402,7 @@ LRESULT CALLBACK Window::PopupProcedure(HWND handle, UINT message, WPARAM wparam
         FillRect(dc, &rect, window->glass ? static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)) : window->background);
         if (window->mode == PaletteMode::Search) {
             const auto inputColor = window->contrast ? GetSysColor(COLOR_WINDOW) :
-                window->dark ? RGB(40, 40, 40) : RGB(255, 255, 255);
+                window->dark ? RGB(40, 44, 53) : RGB(255, 255, 255);
             const auto outline = window->contrast ? GetSysColor(COLOR_WINDOWTEXT) :
                 window->dark ? RGB(82, 91, 107) : RGB(195, 204, 217);
             SetDCBrushColor(dc, inputColor);
@@ -2350,7 +2431,7 @@ LRESULT CALLBACK Window::PopupProcedure(HWND handle, UINT message, WPARAM wparam
         }
         return 1;
     }
-    case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX:
+    case WM_CTLCOLOREDIT: case WM_CTLCOLORSTATIC: case WM_CTLCOLORLISTBOX:
         return window->Message(message, wparam, lparam);
     case WM_DRAWITEM:
         if (wparam == PaletteList && lparam) {

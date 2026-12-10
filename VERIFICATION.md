@@ -1,4 +1,4 @@
-# Vibe Browser 0.2.0
+# Vibe Browser 0.2.1
 
 Quick Search remains available through Ctrl+K inside Vibe Browser. It has native two-line suggestions with action indicators, keyboard and pointer selection, and a subtle opening animation. Windows accessibility settings control motion. The popup requests the Windows 11 acrylic system backdrop when transparency and composition are available and uses a solid surface otherwise.
 

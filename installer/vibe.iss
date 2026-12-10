@@ -1,7 +1,7 @@
 [Setup]
 AppId=VibeBrowser
 AppName=Vibe Browser
-AppVersion=0.2.0
+AppVersion=0.2.1
 DefaultDirName={localappdata}\Programs\VibeBrowser
 DefaultGroupName=Vibe Browser
 PrivilegesRequired=lowest
