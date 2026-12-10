@@ -6,6 +6,7 @@
 #include <uxtheme.h>
 #include <dwmapi.h>
 #include <d2d1.h>
+#include <dwrite.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <WebView2.h>
@@ -202,6 +203,7 @@ public:
     std::map<HWND, std::shared_ptr<Window>> windows;
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ID2D1Factory> drawing;
+    ComPtr<IDWriteFactory> writing;
     ComPtr<IWICImagingFactory> imaging;
     std::vector<Visit> history;
     std::vector<std::wstring> closed;
@@ -244,6 +246,8 @@ public:
     HFONT font{};
     HBRUSH background{}, inputBrush{};
     ComPtr<ID2D1HwndRenderTarget> target;
+    ComPtr<ID2D1DCRenderTarget> badgeTarget;
+    ComPtr<IDWriteTextFormat> badgeText;
     std::vector<std::unique_ptr<Tab>> tabs;
     std::vector<Row> rows;
     std::vector<std::function<void()>> deferred;
@@ -277,6 +281,7 @@ public:
     void Theme();
     void Layout(bool reveal = true);
     void Paint();
+    void DrawConnectionStatus(const DRAWITEMSTRUCT&);
     void DrawChromeIcon(HDC, const RECT&, UINT, COLORREF);
     int Scale(int dip) const { return MulDiv(dip, static_cast<int>(dpi), 96); }
     Tab* Current() const { return active < tabs.size() ? tabs[active].get() : nullptr; }
@@ -622,6 +627,13 @@ void Window::Theme() {
                 COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK : COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT);
             break;
         }
+    }
+    badgeText.Reset();
+    if (app.writing && SUCCEEDED(app.writing->CreateTextFormat(L"Segoe UI", nullptr,
+        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+        static_cast<float>(Scale(12)), L"", &badgeText))) {
+        badgeText->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        badgeText->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     }
     if (palette && mode != PaletteMode::Address)
         SendMessageW(query, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -2076,6 +2088,34 @@ LRESULT CALLBACK Window::ChromeControl(HWND child, UINT message, WPARAM wparam, 
     return DefSubclassProc(child, message, wparam, lparam);
 }
 
+void Window::DrawConnectionStatus(const DRAWITEMSTRUCT& item) {
+    constexpr wchar_t label[] = L"Not secure";
+    const auto& rect = item.rcItem;
+    if (!contrast && app.drawing && badgeText) {
+        if (!badgeTarget) {
+            auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+            app.drawing->CreateDCRenderTarget(&properties, &badgeTarget);
+        }
+        ComPtr<ID2D1SolidColorBrush> ink;
+        if (badgeTarget && SUCCEEDED(badgeTarget->BindDC(item.hDC, &rect)) &&
+            SUCCEEDED(badgeTarget->CreateSolidColorBrush(D2D1::ColorF(dark ? 0xE7C58A : 0x654615), &ink))) {
+            badgeTarget->BeginDraw();
+            badgeTarget->Clear(D2D1::ColorF(dark ? 0x282C35 : 0xFFFFFF));
+            badgeTarget->DrawText(label, ARRAYSIZE(label) - 1, badgeText.Get(), D2D1::RectF(0, 0,
+                static_cast<float>(rect.right - rect.left), static_cast<float>(rect.bottom - rect.top)), ink.Get());
+            if (SUCCEEDED(badgeTarget->EndDraw())) return;
+            badgeTarget.Reset();
+        }
+    }
+    FillRect(item.hDC, &rect, inputBrush);
+    SetBkMode(item.hDC, TRANSPARENT);
+    SetTextColor(item.hDC, contrast ? GetSysColor(COLOR_WINDOWTEXT) :
+        dark ? RGB(231, 197, 138) : RGB(101, 70, 21));
+    auto bounds = rect;
+    DrawTextW(item.hDC, label, -1, &bounds, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+}
+
 void Window::DrawChromeIcon(HDC dc, const RECT& bounds, UINT id, COLORREF color) {
     const int x = (bounds.left + bounds.right) / 2;
     const int y = (bounds.top + bounds.bottom) / 2;
@@ -2127,7 +2167,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         SetWindowTheme(address, L"", L"");
         SendMessageW(address, EM_SETLIMITTEXT, 32768, 0);
         SendMessageW(address, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"Search or enter a URL"));
-        identity = Control(WC_STATICW, L"Not secure", SS_LEFTNOWORDWRAP, 0);
+        identity = Control(WC_STATICW, L"Not secure", SS_OWNERDRAW, 0);
         more = Button(*this, L"Browser menu", More);
         plus = Button(*this, L"New tab", NewTab);
         left = Button(*this, L"Scroll tabs left", ScrollLeft);
@@ -2175,6 +2215,10 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case WM_DRAWITEM: {
         auto item = reinterpret_cast<DRAWITEMSTRUCT*>(lparam);
+        if (item && item->hwndItem == identity) {
+            DrawConnectionStatus(*item);
+            return TRUE;
+        }
         if (!item || item->CtlType != ODT_BUTTON) break;
         const auto child = item->hwndItem;
         const auto id = static_cast<UINT_PTR>(GetWindowLongPtrW(child, GWLP_USERDATA));
@@ -2591,6 +2635,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     {
         App app(instance, local / PROFILE_DIR);
         D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, app.drawing.GetAddressOf());
+        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+            reinterpret_cast<IUnknown**>(app.writing.GetAddressOf()));
         app.processStarted = processStarted;
         wchar_t tracePath[32768]{};
         DWORD length = GetEnvironmentVariableW(L"VIBE_STARTUP_TRACE", tracePath, ARRAYSIZE(tracePath));
