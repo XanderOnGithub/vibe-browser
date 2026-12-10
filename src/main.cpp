@@ -305,6 +305,7 @@ public:
     WINDOWPLACEMENT normalPlacement{sizeof(WINDOWPLACEMENT)};
     DWORD normalStyle{};
     int chromeHeight{}, captionStart{}, stripHeight{};
+    WPARAM sizeMode{SIZE_RESTORED};
     int captionHover{}, captionPressed{};
     RECT addressField{};
     int chromeTextHeight{};
@@ -2117,7 +2118,7 @@ void Window::Command(int action) {
     case ClearData: Clear(); break;
     case DefaultApps: ShellExecuteW(hwnd, L"open", L"ms-settings:defaultapps", nullptr, nullptr, SW_SHOWNORMAL); break;
     case About:
-        MessageBoxW(hwnd, (std::wstring(BROWSER_NAME) + L" 0.4.2\nWebView2 Runtime " +
+        MessageBoxW(hwnd, (std::wstring(BROWSER_NAME) + L" 0.4.3\nWebView2 Runtime " +
             (app.runtimeVersion.empty() ? L"unavailable" : app.runtimeVersion)).c_str(),
             BROWSER_NAME, MB_OK | MB_ICONINFORMATION);
         break;
@@ -2459,7 +2460,23 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         Layout();
         return 0;
     }
-    case WM_SIZE: if (wparam != SIZE_MINIMIZED) Layout(); Visibility(); Changed(); return 0;
+    case WM_SIZE: {
+        if (wparam != SIZE_MINIMIZED) {
+            Layout();
+            if (wparam != sizeMode && chromeHeight > 0) {
+                RECT chrome{};
+                GetClientRect(hwnd, &chrome);
+                chrome.bottom = std::min<LONG>(chrome.bottom, chromeHeight);
+                // Repaint native child controls after Windows moves the frame.
+                RedrawWindow(hwnd, &chrome, nullptr,
+                    RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            }
+        }
+        sizeMode = wparam;
+        Visibility();
+        Changed();
+        return 0;
+    }
     case WM_MOVE:
         if (palette && mode == PaletteMode::Address) ClosePalette(false);
         for (const auto& tab : tabs) if (tab->controller) tab->controller->NotifyParentWindowPositionChanged();

@@ -1,4 +1,4 @@
-# Veylune 0.4.2
+# Veylune 0.4.3
 
 Quick Search remains available through Ctrl+K inside Veylune. It has native two-line suggestions with action indicators, keyboard and pointer selection, and a subtle opening animation. Windows accessibility settings control motion. The popup requests the Windows 11 acrylic system backdrop in dark mode when transparency and composition are available. Light mode and high contrast use solid surfaces.
 
@@ -10,9 +10,9 @@ The toolbar uses a centered address field capped at 640 DIP. On narrower windows
 
 Tabs occupy the title bar alongside Fluent caption buttons for the Windows minimize, maximize, and close commands. Alt+Tab and taskbar previews use the page title. The toolbar, Quick Search, and overflow menu use Segoe Fluent Icons with a Windows font fallback. The overflow remains a native keyboard-operated popup.
 
-## 0.4.2 chrome polish
+## Chrome polish
 
-Smaller Fluent glyphs sit inside roomier targets. The toolbar and tab strip gain 2 DIP of height each. New Tab and the menu have soft surfaces, the plus is spaced from the last tab, and the address field stays centered with its 640 DIP cap.
+Smaller Fluent glyphs sit inside roomier targets. The toolbar and tab strip gain 2 DIP of height each. New Tab and the menu have soft surfaces, the plus is spaced from the last tab, and the address field stays centered with its 640 DIP cap. Native chrome controls repaint together after maximize or restore.
 
 ## 0.4.1 hardening
 

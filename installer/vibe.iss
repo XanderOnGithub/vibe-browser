@@ -1,7 +1,7 @@
 [Setup]
 AppId=VibeBrowser
 AppName=Veylune
-AppVersion=0.4.2
+AppVersion=0.4.3
 DefaultDirName={localappdata}\Programs\VibeBrowser
 DefaultGroupName=Veylune
 PrivilegesRequired=lowest
