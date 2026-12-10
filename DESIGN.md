@@ -14,7 +14,7 @@ Veylune gives the page most of the window. The browser’s identity comes throug
 | Selected search row | `#EAEBF9` | `#3B3F5C` |
 | Address focus ring | `#6269AE` | `#A7A8F1` |
 
-Keep text surfaces opaque in light mode. In dark mode, Windows acrylic can appear around the search field and results with a solid fallback. Aim for WCAG AA contrast for text colors and visible focus for every interactive control. Use the user’s Windows system colors in high contrast. Write connection warnings in words so the status remains clear without color.
+Keep text surfaces opaque in light mode. In dark mode, Windows acrylic can appear around the search field and results with a solid fallback. The light text field has a 16.3:1 text contrast ratio. Aim for WCAG AA contrast for text colors and visible focus for every interactive control. Use the user’s Windows system colors in high contrast. Write connection warnings in words so the status remains clear without color.
 
 ## Layout and icons
 

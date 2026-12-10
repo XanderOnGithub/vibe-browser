@@ -12,6 +12,10 @@ public static class BrowserTest {
     [DllImport("user32.dll")]
     public static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int metric);
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect bounds, int size);
+    [DllImport("user32.dll")]
     public static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr FindWindow(string className, string title);
@@ -40,8 +44,9 @@ function Wait-For([string]$Description, [scriptblock]$Condition, [int]$Seconds =
     throw "Timed out waiting for $Description"
 }
 
-function Get-Bounds([IntPtr]$Handle) {
+function Get-Bounds([IntPtr]$Handle, [switch]$VisibleFrame) {
     $rect = [BrowserTest+Rect]::new()
+    if ($VisibleFrame -and [BrowserTest]::DwmGetWindowAttribute($Handle, 9, [ref]$rect, 16) -eq 0) { return $rect }
     if (![BrowserTest]::GetWindowRect($Handle, [ref]$rect)) { throw "Window bounds unavailable" }
     $rect
 }
@@ -122,7 +127,8 @@ try {
         $refresh = [BrowserTest]::GetDlgItem($window, 102)
         $menu = [BrowserTest]::GetDlgItem($window, 104)
         $dpiScale = [BrowserTest]::GetDpiForWindow($window) / 96
-        foreach ($width in 460, 1050) {
+        $wide = [Math]::Min(1050, [int](([BrowserTest]::GetSystemMetrics(0) - 50) / $dpiScale))
+        foreach ($width in 460, $wide) {
             $pixels = [int]($width * $dpiScale)
             if (![BrowserTest]::SetWindowPos($window, [IntPtr]::Zero, 30, 30, $pixels, 470, 0x14)) {
                 throw "Could not resize the Veylune window"
@@ -137,11 +143,11 @@ try {
             $editWidth = ($editBounds.right - $editBounds.left) / $dpiScale
             if ($editWidth -lt 100 -or $editWidth -gt 640) { throw "Invalid address width $editWidth DIP" }
             # HTTP shows a badge to the left of the editable text, so allow its center offset.
-            if ($width -eq 1050 -and [Math]::Abs(($editBounds.left + $editBounds.right - $w.left - $w.right) / 2) -gt 45 * $dpiScale) {
+            if ($width -eq $wide -and [Math]::Abs(($editBounds.left + $editBounds.right - $w.left - $w.right) / 2) -gt 45 * $dpiScale) {
                 throw 'The wide address field is not centered'
             }
         }
-        try { Save-Capture (Get-Bounds $window) (Join-Path (Split-Path $PaletteCapture) 'toolbar.png') ([int](125 * $dpiScale)) }
+        try { Save-Capture (Get-Bounds $window -VisibleFrame) (Join-Path (Split-Path $PaletteCapture) 'toolbar.png') ([int](125 * $dpiScale)) }
         catch { Write-Warning "Toolbar capture unavailable: $_" }
         Write-Host 'Centered address layout and narrow toolbar spacing passed.'
     }
@@ -155,7 +161,7 @@ try {
     if ($edit -eq [IntPtr]::Zero) { throw 'Quick Search input is missing' }
     [BrowserTest]::SendMessage($edit, 0x000c, [IntPtr]::Zero, 'Vibe Smoke Fixture One') | Out-Null
     if ($PaletteCapture) {
-        try { Save-Capture (Get-Bounds $palette) $PaletteCapture }
+        try { Save-Capture (Get-Bounds $palette -VisibleFrame) $PaletteCapture }
         catch { Write-Warning "Palette capture unavailable: $_" }
     }
     [BrowserTest]::PostMessage($edit, 0x0100, [IntPtr]13, [IntPtr]::Zero) | Out-Null
