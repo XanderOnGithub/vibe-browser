@@ -60,8 +60,8 @@ enum Id {
 namespace Glyph {
     constexpr wchar_t Add = L'\uE710', More = L'\uE712', Settings = L'\uE713';
     constexpr wchar_t Stop = L'\uE71A', Search = L'\uE721', Forward = L'\uE72A';
-    constexpr wchar_t Back = L'\uE72B', Refresh = L'\uE72C', Print = L'\uE749';
-    constexpr wchar_t Left = L'\uE76B', Right = L'\uE76C', Globe = L'\uE774';
+    constexpr wchar_t Back = L'\uE72B', Refresh = L'\uE72C', Print = L'\uE749', Mute = L'\uE74F';
+    constexpr wchar_t Volume = L'\uE767', Left = L'\uE76B', Right = L'\uE76C', Globe = L'\uE774';
     constexpr wchar_t NewWindow = L'\uE78B', Exit = L'\uE7E8', History = L'\uE81C';
     constexpr wchar_t Download = L'\uE896', Zoom = L'\uE8A3', Switch = L'\uE8AB';
     constexpr wchar_t Close = L'\uE8BB', Info = L'\uE946';
@@ -816,6 +816,7 @@ void Window::Paint() {
                     static_cast<float>(addressField.bottom - addressField.top + 1)),
                     static_cast<float>(Scale(12)), static_cast<float>(Scale(12)));
                 target->BeginDraw();
+                target->Clear(D2D1::ColorF(dark ? 0x1E2127 : 0xF6F8FC));
                 target->FillRoundedRectangle(field, brush.Get());
                 const bool focused = GetFocus() == address;
                 brush->SetColor(D2D1::ColorF(static_cast<UINT32>(focused ?
@@ -1217,8 +1218,10 @@ void Window::Update(bool updateText) {
     }
     for (size_t i = 0; i < tabs.size(); ++i) {
         const auto& item = tabs[i];
-        auto title = (item->loading ? std::wstring(L"… ") :
-            item->muted ? std::wstring(L"♪× ") : item->audio ? std::wstring(L"♪ ") : L"") + item->title;
+        auto title = item->title;
+        if (item->loading) title += L", loading";
+        if (item->muted) title += L", muted";
+        else if (item->audio) title += L", playing audio";
         if (ReadText(item->button) != title) SetWindowTextW(item->button, title.c_str());
         InvalidateRect(item->button, nullptr, FALSE);
         InvalidateRect(item->close, nullptr, FALSE);
@@ -2455,16 +2458,25 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         case TabButton:
             bounds.left += Scale(7);
             flags = (flags & ~DT_CENTER) | DT_LEFT;
-            if (auto tab = Lookup(id); tab && tab->favicon) {
-                const int iconSize = Scale(16);
-                HDC memory = CreateCompatibleDC(item->hDC);
-                if (memory) {
-                    auto bitmap = SelectObject(memory, tab->favicon);
-                    AlphaBlend(item->hDC, bounds.left, (bounds.bottom - bounds.top - iconSize) / 2,
-                        iconSize, iconSize, memory, 0, 0, 24, 24, {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
-                    SelectObject(memory, bitmap);
-                    DeleteDC(memory);
-                    bounds.left += iconSize + Scale(5);
+            if (auto tab = Lookup(id)) {
+                label = tab->title;
+                if (tab->favicon) {
+                    const int iconSize = Scale(16);
+                    HDC memory = CreateCompatibleDC(item->hDC);
+                    if (memory) {
+                        auto bitmap = SelectObject(memory, tab->favicon);
+                        AlphaBlend(item->hDC, bounds.left, (bounds.bottom - bounds.top - iconSize) / 2,
+                            iconSize, iconSize, memory, 0, 0, 24, 24, {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
+                        SelectObject(memory, bitmap);
+                        DeleteDC(memory);
+                        bounds.left += iconSize + Scale(5);
+                    }
+                }
+                if ((tab->muted || tab->audio || tab->loading) && bounds.right - bounds.left >= Scale(16)) {
+                    RECT marker{bounds.left, bounds.top, bounds.left + Scale(17), bounds.bottom};
+                    const auto icon = tab->loading ? Glyph::Refresh : tab->muted ? Glyph::Mute : Glyph::Volume;
+                    DrawGlyph(dc, marker, icon, tab->loading ? L'…' : L'♪', iconInk, true);
+                    bounds.left += Scale(20);
                 }
             }
             if (bounds.right - bounds.left < Scale(20)) label.clear();
