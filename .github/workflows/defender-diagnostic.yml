@@ -20,14 +20,12 @@ jobs:
             throw 'Defender antivirus is unavailable or passive on this runner.'
           }
 
-          if (!$before.RealTimeProtectionEnabled) {
-            try {
-              Set-MpPreference -DisableRealtimeMonitoring $false
-            } catch {
-              Write-Warning 'The runner did not allow enabling real-time protection.'
-            }
+          try {
+            Update-MpSignature -UpdateSource MMPC -ErrorAction Stop
+          } catch {
+            Write-Warning "Could not refresh Defender definitions: $_"
           }
-          Get-MpComputerStatus | Format-List RealTimeProtectionEnabled,IoavProtectionEnabled,AntivirusSignatureVersion
+          Get-MpComputerStatus | Format-List RealTimeProtectionEnabled,IoavProtectionEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
           Get-MpPreference | Format-List MAPSReporting,SubmitSamplesConsent,DisableBlockAtFirstSeen
           $url = 'https://github.com/XanderOnGithub/vibe-browser/releases/download/v0.4.0/Veylune.exe'
           $path = Join-Path $env:RUNNER_TEMP 'Veylune.exe'
