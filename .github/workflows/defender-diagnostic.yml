@@ -1,0 +1,45 @@
+name: Defender release diagnostic
+on:
+  push:
+    branches: [diagnostics/defender-v040]
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - name: Inspect Defender and scan the published executable without running it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $started = Get-Date
+          $before = Get-MpComputerStatus
+          $before | Format-List AMRunningMode,AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
+          if (!$before.AntivirusEnabled -or $before.AMRunningMode -ne 'Normal') {
+            throw 'Defender antivirus is unavailable or passive on this runner.'
+          }
+
+          $url = 'https://github.com/XanderOnGithub/vibe-browser/releases/download/v0.4.0/Veylune.exe'
+          $path = Join-Path $env:RUNNER_TEMP 'Veylune.exe'
+          try {
+            Invoke-WebRequest $url -OutFile $path -TimeoutSec 40
+            if (!(Test-Path $path)) { throw 'Downloaded file was removed or not created.' }
+            $sha = (Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Host "SHA256: $sha"
+            if ($sha -ne 'e15baea33002729c6240f47f75315013957e23bef66ebff6ec2b9b8ca623690c') {
+              throw 'Downloaded file did not match the published build.'
+            }
+            Set-Content -LiteralPath $path -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=$url"
+            Start-MpScan -ScanType CustomScan -ScanPath $path
+            Write-Host "File present after scan: $(Test-Path -LiteralPath $path)"
+          } finally {
+            $events = Get-WinEvent -FilterHashtable @{
+              LogName = 'Microsoft-Windows-Windows Defender/Operational'
+              Id = 1116,1117
+              StartTime = $started
+            } -ErrorAction SilentlyContinue | Where-Object { $_.Message -like '*Veylune.exe*' }
+            if ($events) {
+              $events | Format-List TimeCreated,Id,Message
+            } else { Write-Host 'No Defender detection event for Veylune.exe during this job.' }
+          }
