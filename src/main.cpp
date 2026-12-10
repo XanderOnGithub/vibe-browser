@@ -69,6 +69,8 @@ namespace Glyph {
     constexpr wchar_t Close = L'\uE8BB', Info = L'\uE946';
 }
 
+enum class IconSize { Toolbar, Compact, TabClose };
+
 struct OverflowItem {
     UINT command;
     const wchar_t* text;
@@ -280,7 +282,7 @@ public:
     HWND hwnd{}, address{}, back{}, forward{}, reload{}, more{}, plus{}, left{}, right{};
     HWND status{}, identity{}, palette{}, query{}, results{}, previousFocus{};
     HWND minimize{}, maximize{}, closeWindow{};
-    HFONT font{}, toolbarIcons{}, smallIcons{};
+    HFONT font{}, toolbarIcons{}, smallIcons{}, tabCloseIcons{};
     HBRUSH background{}, inputBrush{};
     ComPtr<ID2D1DCRenderTarget> target;
     ComPtr<ID2D1DCRenderTarget> badgeTarget;
@@ -327,7 +329,7 @@ public:
     void CaptionCommand(int hit);
     void DrawConnectionStatus(const DRAWITEMSTRUCT&);
     void DrawChromeIcon(HDC, const RECT&, UINT, COLORREF);
-    void DrawGlyph(HDC, RECT, wchar_t, wchar_t, COLORREF, bool compact = false);
+    void DrawGlyph(HDC, RECT, wchar_t, wchar_t, COLORREF, IconSize size = IconSize::Toolbar);
     void DrawOverflowItem(const DRAWITEMSTRUCT&);
     int Scale(int dip) const { return MulDiv(dip, static_cast<int>(dpi), 96); }
     Tab* Current() const { return active < tabs.size() ? tabs[active].get() : nullptr; }
@@ -670,8 +672,10 @@ void Window::Theme() {
 
     if (toolbarIcons) DeleteObject(toolbarIcons);
     if (smallIcons) DeleteObject(smallIcons);
+    if (tabCloseIcons) DeleteObject(tabCloseIcons);
     toolbarIcons = IconFont(hwnd, Scale(19));
     smallIcons = IconFont(hwnd, Scale(15));
+    tabCloseIcons = IconFont(hwnd, Scale(11));
 
     NONCLIENTMETRICSW metric{sizeof(metric)};
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metric), &metric, 0, dpi);
@@ -1641,7 +1645,7 @@ void Window::DrawPaletteRow(const DRAWITEMSTRUCT& item) {
     const bool search = row.label == L"Search Google";
     DrawGlyph(dc, glyph, row.action == RowAction::Switch ? Glyph::Switch :
         history ? Glyph::History : search ? Glyph::Search : Glyph::Globe,
-        row.action == RowAction::Switch ? L'▣' : history ? L'◷' : search ? L'⌕' : L'↗', detail, true);
+        row.action == RowAction::Switch ? L'▣' : history ? L'◷' : search ? L'⌕' : L'↗', detail, IconSize::Compact);
     RECT primary{bounds.left + Scale(40), bounds.top + Scale(5), bounds.right - Scale(14), bounds.top + Scale(25)};
     RECT secondary{primary.left, bounds.top + Scale(24), primary.right, bounds.bottom - Scale(4)};
     const UINT flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
@@ -1820,7 +1824,7 @@ void Window::DrawOverflowItem(const DRAWITEMSTRUCT& item) {
             bounds.bottom - Scale(2), Scale(10), Scale(10));
     }
     RECT icon{bounds.left + Scale(9), bounds.top, bounds.left + Scale(37), bounds.bottom};
-    DrawGlyph(dc, icon, entry->icon, entry->fallback, ink, true);
+    DrawGlyph(dc, icon, entry->icon, entry->fallback, ink, IconSize::Compact);
     if (font) SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, ink);
@@ -2254,8 +2258,9 @@ void Window::DrawConnectionStatus(const DRAWITEMSTRUCT& item) {
     DrawTextW(item.hDC, label, -1, &bounds, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 }
 
-void Window::DrawGlyph(HDC dc, RECT bounds, wchar_t glyph, wchar_t fallback, COLORREF color, bool compact) {
-    auto icons = compact ? smallIcons : toolbarIcons;
+void Window::DrawGlyph(HDC dc, RECT bounds, wchar_t glyph, wchar_t fallback, COLORREF color, IconSize size) {
+    auto icons = size == IconSize::TabClose ? tabCloseIcons :
+        size == IconSize::Compact ? smallIcons : toolbarIcons;
     auto chosen = icons ? icons : font;
     auto previous = chosen ? SelectObject(dc, chosen) : nullptr;
     const auto textColor = SetTextColor(dc, color);
@@ -2269,9 +2274,9 @@ void Window::DrawGlyph(HDC dc, RECT bounds, wchar_t glyph, wchar_t fallback, COL
 
 void Window::DrawChromeIcon(HDC dc, const RECT& bounds, UINT id, COLORREF color) {
     switch (id) {
-    case WindowMinimize: DrawGlyph(dc, bounds, Glyph::Minimize, L'−', color, true); break;
-    case WindowMaximize: DrawGlyph(dc, bounds, IsZoomed(hwnd) ? Glyph::Restore : Glyph::Maximize, L'□', color, true); break;
-    case WindowClose: DrawGlyph(dc, bounds, Glyph::Close, L'×', color, true); break;
+    case WindowMinimize: DrawGlyph(dc, bounds, Glyph::Minimize, L'−', color, IconSize::Compact); break;
+    case WindowMaximize: DrawGlyph(dc, bounds, IsZoomed(hwnd) ? Glyph::Restore : Glyph::Maximize, L'□', color, IconSize::Compact); break;
+    case WindowClose: DrawGlyph(dc, bounds, Glyph::Close, L'×', color, IconSize::Compact); break;
     case Back: DrawGlyph(dc, bounds, Glyph::Back, L'←', color); break;
     case Forward: DrawGlyph(dc, bounds, Glyph::Forward, L'→', color); break;
     case Reload:
@@ -2280,9 +2285,9 @@ void Window::DrawChromeIcon(HDC dc, const RECT& bounds, UINT id, COLORREF color)
         break;
     case More: DrawGlyph(dc, bounds, Glyph::More, L'⋯', color); break;
     case NewTab: DrawGlyph(dc, bounds, Glyph::Add, L'+', color); break;
-    case ScrollLeft: DrawGlyph(dc, bounds, Glyph::Left, L'‹', color, true); break;
-    case ScrollRight: DrawGlyph(dc, bounds, Glyph::Right, L'›', color, true); break;
-    case TabCloseButton: DrawGlyph(dc, bounds, Glyph::Close, L'×', color, true); break;
+    case ScrollLeft: DrawGlyph(dc, bounds, Glyph::Left, L'‹', color, IconSize::Compact); break;
+    case ScrollRight: DrawGlyph(dc, bounds, Glyph::Right, L'›', color, IconSize::Compact); break;
+    case TabCloseButton: DrawGlyph(dc, bounds, Glyph::Close, L'×', color, IconSize::TabClose); break;
     }
 }
 
@@ -2518,6 +2523,8 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
             dark ? RGB(242, 242, 242) : RGB(32, 32, 32);
         const auto iconInk = disabled ? (contrast ? GetSysColor(COLOR_GRAYTEXT) :
             dark ? RGB(132, 145, 166) : RGB(121, 134, 154)) : ink;
+        const auto tabCloseInk = !contrast && item->CtlID == TabCloseButton && !hover && !press ?
+            (dark ? RGB(172, 183, 202) : RGB(83, 96, 118)) : iconInk;
         SetTextColor(item->hDC, iconInk);
         SetBkMode(item->hDC, TRANSPARENT);
         auto label = ReadText(child);
@@ -2526,7 +2533,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         case Back: case Forward: case Reload: case More: case NewTab:
         case ScrollLeft: case ScrollRight: case TabCloseButton:
         case WindowMinimize: case WindowMaximize: case WindowClose:
-            DrawChromeIcon(dc, bounds, item->CtlID, iconInk);
+            DrawChromeIcon(dc, bounds, item->CtlID, tabCloseInk);
             label.clear();
             break;
         case TabButton:
@@ -2549,7 +2556,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
                 if ((tab->muted || tab->audio || tab->loading) && bounds.right - bounds.left >= Scale(16)) {
                     RECT marker{bounds.left, bounds.top, bounds.left + Scale(17), bounds.bottom};
                     const auto icon = tab->loading ? Glyph::Refresh : tab->muted ? Glyph::Mute : Glyph::Volume;
-                    DrawGlyph(dc, marker, icon, tab->loading ? L'…' : L'♪', iconInk, true);
+                    DrawGlyph(dc, marker, icon, tab->loading ? L'…' : L'♪', iconInk, IconSize::Compact);
                     bounds.left += Scale(20);
                 }
             }
@@ -2685,6 +2692,7 @@ LRESULT Window::Message(UINT message, WPARAM wparam, LPARAM lparam) {
         if (font) DeleteObject(font);
         if (toolbarIcons) DeleteObject(toolbarIcons);
         if (smallIcons) DeleteObject(smallIcons);
+        if (tabCloseIcons) DeleteObject(tabCloseIcons);
         if (background) DeleteObject(background);
         if (inputBrush) DeleteObject(inputBrush);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -2737,7 +2745,7 @@ LRESULT CALLBACK Window::PopupProcedure(HWND handle, UINT message, WPARAM wparam
             SelectObject(dc, pen);
             SelectObject(dc, brush);
             RECT icon{window->Scale(16), window->Scale(11), window->Scale(44), window->Scale(52)};
-            window->DrawGlyph(dc, icon, Glyph::Search, L'⌕', outline, true);
+            window->DrawGlyph(dc, icon, Glyph::Search, L'⌕', outline, IconSize::Compact);
         }
         if (window->mode == PaletteMode::Search && !window->rows.empty()) {
             SetBkMode(dc, TRANSPARENT);
